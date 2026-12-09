@@ -1,0 +1,209 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Primary mygram user profile and non-PII workspace preferences.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the account owner."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "User display name shown in chats."
+        },
+        "username": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_]+$",
+          "description": "Public handle without @ prefix."
+        },
+        "bio": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Short profile biography."
+        },
+        "language": {
+          "type": "string",
+          "enum": ["en", "bn"],
+          "description": "Preferred UI language."
+        },
+        "amoledBlack": {
+          "type": "boolean",
+          "description": "Enable pitch-black OLED surface."
+        },
+        "prismaHighlighting": {
+          "type": "boolean",
+          "description": "Enable Prisma syntax highlighting."
+        },
+        "rustMtprotoEngine": {
+          "type": "boolean",
+          "description": "Prefer Rust MTProto transport profile."
+        },
+        "compactMode": {
+          "type": "boolean",
+          "description": "Use compact message spacing."
+        },
+        "telegramLinked": {
+          "type": "boolean",
+          "description": "Whether a Telegram server account is linked."
+        },
+        "telegramDcId": {
+          "type": "number",
+          "description": "Connected Telegram data center ID (0 if unlinked)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of initial profile creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest update."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "username",
+        "bio",
+        "language",
+        "amoledBlack",
+        "prismaHighlighting",
+        "rustMtprotoEngine",
+        "compactMode",
+        "telegramLinked",
+        "telegramDcId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII document storing verified email and masked Telegram identity.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "phoneMasked": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "telegramUserId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "telegramUsername": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "authProvider": {
+          "type": "string",
+          "enum": ["google", "telegram", "google+telegram"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "phoneMasked",
+        "telegramUserId",
+        "telegramUsername",
+        "authProvider",
+        "updatedAt"
+      ]
+    },
+    "TelegramServerSession": {
+      "title": "TelegramServerSession",
+      "description": "Sanitized Telegram MTProto server session metadata (never stores raw session secrets).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "serverEndpoint": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "dcId": {
+          "type": "number"
+        },
+        "authMethod": {
+          "type": "string",
+          "enum": ["phone_otp", "qr_token"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["connected", "disconnected"]
+        },
+        "connectedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "sessionId",
+        "serverEndpoint",
+        "dcId",
+        "authMethod",
+        "status",
+        "connectedAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Owner-scoped mygram user profile and preferences."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": {
+        "$ref": "#/entities/UserPrivateInfo"
+      },
+      "description": "Isolated PII subcollection accessible strictly to the owning user."
+    },
+    "/users/{userId}/telegramSessions/{sessionId}": {
+      "schema": {
+        "$ref": "#/entities/TelegramServerSession"
+      },
+      "description": "Sanitized Telegram MTProto connection metadata scoped to the owning user."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "name": "Black Messenger",
+  "description": "Web port of Black Messenger (Telegram Android fork) with multi-folder chats, E2E secret chats, Prisma syntax-highlighted code blocks, EPK3 emoji pack inspector, and Gram TON wallet tools.",
+  "requestFramePermissions": []
+}

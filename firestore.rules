@@ -1,0 +1,242 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return request.auth.uid == userId;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid',
+          'displayName',
+          'username',
+          'bio',
+          'language',
+          'amoledBlack',
+          'prismaHighlighting',
+          'rustMtprotoEngine',
+          'compactMode',
+          'telegramLinked',
+          'telegramDcId',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'username',
+          'bio',
+          'language',
+          'amoledBlack',
+          'prismaHighlighting',
+          'rustMtprotoEngine',
+          'compactMode',
+          'telegramLinked',
+          'telegramDcId',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.username is string && data.username.size() >= 1 && data.username.size() <= 64 && data.username.matches('^[a-zA-Z0-9_]+$') &&
+        data.bio is string && data.bio.size() <= 240 &&
+        data.language is string && data.language in ['en', 'bn'] &&
+        data.amoledBlack is bool &&
+        data.prismaHighlighting is bool &&
+        data.rustMtprotoEngine is bool &&
+        data.compactMode is bool &&
+        data.telegramLinked is bool &&
+        data.telegramDcId is int && data.telegramDcId >= 0 && data.telegramDcId <= 10 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'phoneMasked',
+          'telegramUserId',
+          'telegramUsername',
+          'authProvider',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'email',
+          'phoneMasked',
+          'telegramUserId',
+          'telegramUsername',
+          'authProvider',
+          'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        data.email is string && data.email.size() <= 160 &&
+        data.phoneMasked is string && data.phoneMasked.size() <= 32 &&
+        data.telegramUserId is string && data.telegramUserId.size() <= 64 &&
+        data.telegramUsername is string && data.telegramUsername.size() <= 64 &&
+        data.authProvider is string && data.authProvider in ['google', 'telegram', 'google+telegram'] &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTelegramSession(data) {
+      return data.keys().hasAll([
+          'uid',
+          'sessionId',
+          'serverEndpoint',
+          'dcId',
+          'authMethod',
+          'status',
+          'connectedAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'sessionId',
+          'serverEndpoint',
+          'dcId',
+          'authMethod',
+          'status',
+          'connectedAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        isValidId(data.sessionId) &&
+        data.sessionId.size() <= 64 &&
+        data.serverEndpoint is string && data.serverEndpoint.size() >= 1 && data.serverEndpoint.size() <= 120 &&
+        data.dcId is int && data.dcId >= 0 && data.dcId <= 10 &&
+        data.authMethod is string && data.authMethod in ['phone_otp', 'qr_token'] &&
+        data.status is string && data.status in ['connected', 'disconnected'] &&
+        data.connectedAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isSignedIn() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName',
+            'username',
+            'bio',
+            'language',
+            'amoledBlack',
+            'prismaHighlighting',
+            'rustMtprotoEngine',
+            'compactMode',
+            'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'telegramLinked',
+            'telegramDcId',
+            'updatedAt'
+          ])
+        );
+      allow delete: if isSignedIn() && isValidId(userId) && isOwner(userId);
+
+      match /private/{docId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(docId) && isOwner(userId);
+        allow list: if false;
+        allow create: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          isOwner(userId) &&
+          isValidUserPrivateInfo(incoming()) &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          isOwner(userId) &&
+          isValidUserPrivateInfo(incoming()) &&
+          incoming().uid == existing().uid &&
+          incoming().updatedAt == request.time &&
+          get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'email',
+            'phoneMasked',
+            'telegramUserId',
+            'telegramUsername',
+            'authProvider',
+            'updatedAt'
+          ]);
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(docId) && isOwner(userId);
+      }
+
+      match /telegramSessions/{sessionId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(sessionId) && isOwner(userId);
+        allow list: if isSignedIn() && isValidId(userId) && isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(sessionId) &&
+          isOwner(userId) &&
+          isValidTelegramSession(incoming()) &&
+          incoming().sessionId == sessionId &&
+          incoming().connectedAt == request.time &&
+          incoming().updatedAt == request.time &&
+          get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+        allow update: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(sessionId) &&
+          isOwner(userId) &&
+          isValidTelegramSession(incoming()) &&
+          incoming().uid == existing().uid &&
+          incoming().sessionId == existing().sessionId &&
+          incoming().connectedAt == existing().connectedAt &&
+          incoming().updatedAt == request.time &&
+          get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'serverEndpoint',
+              'dcId',
+              'authMethod',
+              'status',
+              'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'updatedAt'
+            ])
+          );
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(sessionId) && isOwner(userId);
+      }
+    }
+  }
+}

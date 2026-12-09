@@ -1,11 +1,21 @@
-<div align="center">
+# mygram
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Web messaging application ported from `iyeasin722/BLACK-MESSENGER-ANDROID`, built with React, TypeScript, Tailwind CSS, and Express on Node.js 22.
 
-  <h1>Built with AI Studio</h2>
+## Ported Features
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+- **Multi-Folder Messaging**: Direct chats, Groups, Channels, Saved Messages, and Secret Chats with pinning, muting, unread counters, search, replies, edits, deletions, and emoji reactions.
+- **Secret Chats (`tde2e`)**: Key fingerprint display and per-chat self-destruct message timers (`15s`, `30s`, `60s`).
+- **Prisma Code Highlighting (`libprisma`)**: In-chat code snippet composer and syntax-highlighted code blocks with copy support.
+- **Gram Wallet (`gram-wallet`)**: TON balance & transfer flow, in-chat transfer receipts, and Bag-of-Cells (BoC) envelope validator with SHA-256 message body hash computation.
+- **EPK3 v3 Emoji Pack Inspector**: Pack metrics and interactive 3-bit square symmetry & split prediction simulator based on the repository's EPK3 specification.
+- **Group Broadcast Stage**: Live audio stage toggle for group and channel rooms.
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## Running Locally
 
-</div>
+```bash
+npm install
+npm run dev
+```
+
+The server listens on `http://0.0.0.0:3000`.
