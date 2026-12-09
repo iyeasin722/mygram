@@ -10,6 +10,7 @@ import {
   CornerUpLeft,
   FileCode2,
   FileText,
+  FileUp,
   Forward,
   Lock,
   Mic,
@@ -30,6 +31,7 @@ import {
   Trash2,
   UserCheck,
   UserPlus,
+  Video,
   Wallet,
   X,
 } from 'lucide-react';
@@ -42,6 +44,7 @@ import type {
   UserSettings,
   VoiceAttachment,
 } from '../types';
+import { uploadMediaWithProgress } from '../utils/uploadMedia';
 import { PrismaCodeBlock } from './PrismaCodeBlock';
 
 interface ChatThreadProps {
@@ -50,6 +53,8 @@ interface ChatThreadProps {
   settings: UserSettings;
   showInfoDrawer: boolean;
   typingUsers: string[];
+  mediaTicket?: string | null;
+  getIdToken?: () => Promise<string | null>;
   onBackMobile: () => void;
   onToggleInfoDrawer: () => void;
   onSendMessage: (payload: {
@@ -83,7 +88,8 @@ function formatFileSize(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 B';
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 export const ChatThread: React.FC<ChatThreadProps> = ({
@@ -92,6 +98,8 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   settings,
   showInfoDrawer,
   typingUsers,
+  mediaTicket,
+  getIdToken,
   onBackMobile,
   onToggleInfoDrawer,
   onSendMessage,
@@ -127,7 +135,14 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   const [inChatSearch, setInChatSearch] = useState('');
   const [attachFileId, setAttachFileId] = useState('');
   const [attachFileName, setAttachFileName] = useState('');
+  const [attachFileSize, setAttachFileSize] = useState<number>(0);
+  const [attachMimeType, setAttachMimeType] = useState<string>('application/octet-stream');
   const [attachMediaKind, setAttachMediaKind] = useState<TelegramMediaKind>('document');
+  const [selectedUploadFile, setSelectedUploadFile] = useState<File | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [openVideoPlayers, setOpenVideoPlayers] = useState<Record<string, boolean>>({});
+  const [mediaLoadErrors, setMediaLoadErrors] = useState<Record<string, boolean>>({});
   const [copiedFileId, setCopiedFileId] = useState<string | null>(null);
   const [codeLanguage, setCodeLanguage] = useState('rust');
   const [codeBody, setCodeBody] = useState('');
@@ -257,6 +272,37 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
     const hasVoice = Boolean(pendingVoice);
     if (!trimmed && !hasCode && !hasFile && !hasPoll && !hasVoice) return;
 
+    let uploadedAttachment: Partial<FileAttachment> | undefined = hasFile
+      ? {
+          fileId: attachFileId.trim() || undefined,
+          fileName: attachFileName.trim() || 'telegram_file.bin',
+          mimeType: attachMimeType,
+          fileSizeBytes: attachFileSize,
+          mediaKind: attachMediaKind,
+        }
+      : undefined;
+
+    if (hasFile && selectedUploadFile) {
+      setUploadError(null);
+      setUploadProgress(0);
+      try {
+        const token = getIdToken ? await getIdToken() : null;
+        uploadedAttachment = await uploadMediaWithProgress({
+          file: selectedUploadFile,
+          mediaKind: attachMediaKind,
+          fileId: attachFileId.trim() || undefined,
+          token,
+          onProgress: (pct) => setUploadProgress(pct),
+        });
+      } catch (err) {
+        setUploadError(err instanceof Error ? err.message : 'Upload failed');
+        setUploadProgress(null);
+        return;
+      } finally {
+        setUploadProgress(null);
+      }
+    }
+
     await onSendMessage({
       text:
         trimmed ||
@@ -270,13 +316,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
       replyToId: replyTo?.id,
       silent: silentSend || undefined,
       codeBlock: hasCode ? { language: codeLanguage, code: codeBody } : undefined,
-      fileAttachment: hasFile
-        ? {
-            fileId: attachFileId.trim() || undefined,
-            fileName: attachFileName.trim() || 'telegram_file.bin',
-            mediaKind: attachMediaKind,
-          }
-        : undefined,
+      fileAttachment: uploadedAttachment,
       poll: hasPoll
         ? { question: pollQuestion.trim(), options: cleanedPollOptions }
         : undefined,
@@ -288,6 +328,9 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
     setCodeBody('');
     setAttachFileId('');
     setAttachFileName('');
+    setAttachFileSize(0);
+    setAttachMimeType('application/octet-stream');
+    setSelectedUploadFile(null);
     setPollQuestion('');
     setPollOptions(['', '']);
     setPendingVoice(null);
@@ -722,7 +765,11 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-2.5">
                         <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#2AABEE]/15 text-[#2AABEE]">
-                          <FileText className="h-4 w-4" />
+                          {msg.fileAttachment.mediaKind === 'video' ? (
+                            <Video className="h-4 w-4" />
+                          ) : (
+                            <FileText className="h-4 w-4" />
+                          )}
                         </div>
                         <div className="min-w-0">
                           <div className="truncate font-semibold text-white">
@@ -736,6 +783,26 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                         </div>
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
+                        {(msg.fileAttachment.mediaKind === 'video' ||
+                          msg.fileAttachment.mediaKind === 'photo' ||
+                          msg.fileAttachment.mediaKind === 'audio') && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMediaLoadErrors((prev) => ({ ...prev, [msg.id]: false }));
+                              setOpenVideoPlayers((prev) => ({
+                                ...prev,
+                                [msg.id]: !prev[msg.id],
+                              }));
+                            }}
+                            className="flex items-center gap-1 rounded-md bg-[#2AABEE] px-2 py-1 text-[11px] font-semibold text-[#061018] transition hover:bg-[#3CB7F5]"
+                          >
+                            <Play className="h-3 w-3" />
+                            <span>
+                              {openVideoPlayers[msg.id] ? t.hideVideoBtn : t.showVideoBtn}
+                            </span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => void handleCopyFileId(msg.fileAttachment!.fileId)}
@@ -762,6 +829,52 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                         )}
                       </div>
                     </div>
+
+                    {openVideoPlayers[msg.id] && mediaTicket && (
+                      <div className="mt-2 overflow-hidden rounded-lg border border-white/10 bg-black">
+                        {mediaLoadErrors[msg.id] ? (
+                          <div className="p-3 text-[11px] text-slate-400">
+                            {t.videoUnavailableNote}
+                          </div>
+                        ) : msg.fileAttachment.mediaKind === 'photo' ? (
+                          <img
+                            src={`/api/files/media/${encodeURIComponent(
+                              msg.fileAttachment.fileId
+                            )}?ticket=${encodeURIComponent(mediaTicket)}`}
+                            alt={msg.fileAttachment.fileName}
+                            onError={() =>
+                              setMediaLoadErrors((prev) => ({ ...prev, [msg.id]: true }))
+                            }
+                            className="max-h-64 w-full object-contain"
+                          />
+                        ) : msg.fileAttachment.mediaKind === 'audio' ? (
+                          <audio
+                            controls
+                            src={`/api/files/media/${encodeURIComponent(
+                              msg.fileAttachment.fileId
+                            )}?ticket=${encodeURIComponent(mediaTicket)}`}
+                            onError={() =>
+                              setMediaLoadErrors((prev) => ({ ...prev, [msg.id]: true }))
+                            }
+                            className="w-full p-2"
+                          />
+                        ) : (
+                          <video
+                            controls
+                            autoPlay
+                            playsInline
+                            src={`/api/files/media/${encodeURIComponent(
+                              msg.fileAttachment.fileId
+                            )}?ticket=${encodeURIComponent(mediaTicket)}`}
+                            onError={() =>
+                              setMediaLoadErrors((prev) => ({ ...prev, [msg.id]: true }))
+                            }
+                            className="max-h-64 w-full bg-black"
+                          />
+                        )}
+                      </div>
+                    )}
+
                     <div className="mt-2 flex items-center justify-between gap-2 rounded border border-white/10 bg-[#070A0F] px-2 py-1">
                       <span className="shrink-0 font-mono text-[10px] text-slate-500">file_id</span>
                       <code className="truncate font-mono text-[11px] text-[#7DD3FC]">
@@ -1059,8 +1172,8 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
 
         {showFileComposer && (
           <div className="mb-2.5 rounded-lg border border-white/10 bg-[#0A0D12] p-3">
-            <div className="mb-2 flex items-center justify-between">
-              <div className="flex items-center gap-2 text-xs text-slate-300">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
                 <Paperclip className="h-4 w-4 text-[#2AABEE]" />
                 <span>{t.attachFileIdBtn}</span>
                 <select
@@ -1075,10 +1188,35 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                     </option>
                   ))}
                 </select>
+                <label className="flex cursor-pointer items-center gap-1 rounded border border-[#2AABEE]/40 bg-[#2AABEE]/10 px-2 py-0.5 text-[11px] font-medium text-[#7DD3FC] hover:bg-[#2AABEE]/20">
+                  <FileUp className="h-3 w-3" />
+                  <span>Choose File</span>
+                  <input
+                    type="file"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (!f) return;
+                      setSelectedUploadFile(f);
+                      setUploadError(null);
+                      setAttachFileName(f.name);
+                      setAttachFileSize(f.size);
+                      setAttachMimeType(f.type || 'application/octet-stream');
+                      const mime = (f.type || '').toLowerCase();
+                      if (mime.startsWith('image/')) setAttachMediaKind('photo');
+                      else if (mime.startsWith('video/')) setAttachMediaKind('video');
+                      else if (mime.startsWith('audio/')) setAttachMediaKind('audio');
+                      else setAttachMediaKind('document');
+                    }}
+                    className="hidden"
+                  />
+                </label>
               </div>
               <button
                 type="button"
-                onClick={() => setShowFileComposer(false)}
+                onClick={() => {
+                  setShowFileComposer(false);
+                  setUploadError(null);
+                }}
                 className="text-xs text-slate-400 hover:text-white"
               >
                 Remove
@@ -1100,6 +1238,31 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                 className="rounded border border-white/10 bg-[#06080B] px-2.5 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-[#2AABEE] focus:outline-none"
               />
             </div>
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+              <span>{t.maxUploadNote}</span>
+              {selectedUploadFile && (
+                <span className="font-mono text-[#7DD3FC]">
+                  {formatFileSize(selectedUploadFile.size)}
+                </span>
+              )}
+            </div>
+            {uploadProgress !== null && (
+              <div className="mt-2 space-y-1">
+                <div className="flex justify-between font-mono text-[11px] text-[#7DD3FC]">
+                  <span>Uploading...</span>
+                  <span>{uploadProgress}%</span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                  <div
+                    className="h-full bg-[#2AABEE] transition-all"
+                    style={{ width: `${uploadProgress}%` }}
+                  />
+                </div>
+              </div>
+            )}
+            {uploadError && (
+              <p className="mt-1.5 text-[11px] text-rose-400">{uploadError}</p>
+            )}
           </div>
         )}
 
@@ -1316,15 +1479,16 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
           <button
             type="submit"
             disabled={
-              !text.trim() &&
-              !(showCodeComposer && codeBody.trim()) &&
-              !(showFileComposer && (attachFileId.trim() || attachFileName.trim())) &&
-              !(
-                showPollComposer &&
-                pollQuestion.trim() &&
-                pollOptions.filter((o) => o.trim()).length >= 2
-              ) &&
-              !pendingVoice
+              uploadProgress !== null ||
+              (!text.trim() &&
+                !(showCodeComposer && codeBody.trim()) &&
+                !(showFileComposer && (attachFileId.trim() || attachFileName.trim())) &&
+                !(
+                  showPollComposer &&
+                  pollQuestion.trim() &&
+                  pollOptions.filter((o) => o.trim()).length >= 2
+                ) &&
+                !pendingVoice)
             }
             aria-label="Send message"
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#2AABEE] text-[#061018] transition hover:bg-[#3CB7F5] disabled:cursor-not-allowed disabled:opacity-40"

@@ -110,6 +110,23 @@ export function encodeTelegramFileId(params: {
   };
 }
 
+function readTlStringOffset(buf: Buffer, offset: number): number {
+  if (offset >= buf.length) return offset;
+  const first = buf[offset];
+  let len = 0;
+  let headerBytes = 1;
+  if (first === 254) {
+    if (offset + 4 > buf.length) return offset;
+    len = buf[offset + 1] | (buf[offset + 2] << 8) | (buf[offset + 3] << 16);
+    headerBytes = 4;
+  } else {
+    len = first;
+  }
+  const total = headerBytes + len;
+  const padded = (total + 3) & ~3;
+  return Math.min(buf.length, offset + padded);
+}
+
 export function decodeTelegramFileId(rawInput: string): DecodedFileIdInfo {
   const fileId = rawInput.trim();
   if (!fileId || !/^[A-Za-z0-9_-]{8,512}$/.test(fileId)) {
@@ -146,11 +163,19 @@ export function decodeTelegramFileId(rawInput: string): DecodedFileIdInfo {
     }
 
     const rawTypeField = raw.readUInt32LE(0);
+    const hasFileReference = Boolean(rawTypeField & (1 << 25));
+    const hasWebLocation = Boolean(rawTypeField & (1 << 24));
     const typeId = rawTypeField & 0x00ffffff;
     const dcId = raw.readUInt32LE(4);
     const version = raw.readUInt8(raw.length - 1);
     const subVersion = version >= 4 && raw.length >= 20 ? raw.readUInt8(raw.length - 2) : 0;
-    const mediaId = raw.length >= 16 ? raw.readBigUInt64LE(8) : 0n;
+
+    let cursor = 8;
+    if (hasFileReference) {
+      cursor = readTlStringOffset(raw, cursor);
+    }
+    const mediaId =
+      !hasWebLocation && cursor + 8 <= raw.length ? raw.readBigUInt64LE(cursor) : 0n;
     const mediaKind = KIND_BY_TYPE_ID[typeId] ?? 'unknown';
     const valid = dcId >= 1 && dcId <= 10 && typeId <= 32;
 
@@ -162,10 +187,12 @@ export function decodeTelegramFileId(rawInput: string): DecodedFileIdInfo {
       dcId,
       version,
       subVersion,
-      fileUniqueId: valid ? encodeUniqueId(typeId, mediaId) : '',
+      fileUniqueId: valid && mediaId !== 0n ? encodeUniqueId(typeId, mediaId) : '',
       byteLength: raw.length,
+      hasFileReference,
+      mediaId: valid && mediaId !== 0n ? mediaId.toString() : undefined,
       note: valid
-        ? `Decoded Telegram ${mediaKind} file_id on DC${dcId} (format v${version}).`
+        ? `Decoded Telegram ${mediaKind} file_id on DC${dcId} (format v${version}${hasFileReference ? ', file_reference' : ''}).`
         : 'Header fields fall outside standard Telegram DC/type ranges.',
     };
   } catch {
@@ -181,6 +208,57 @@ export function decodeTelegramFileId(rawInput: string): DecodedFileIdInfo {
       byteLength: 0,
       note: 'Failed to decode Base64URL / RLE Telegram file_id.',
     };
+  }
+}
+
+export function extractTelegramDocumentLocation(rawInput: string): {
+  dcId: number;
+  mediaKind: TelegramMediaKind | 'unknown';
+  mediaId: bigint;
+  accessHash: bigint;
+  fileReference: Buffer;
+} | null {
+  try {
+    const raw = rleDecode(fromBase64Url(rawInput.trim()));
+    if (raw.length < 24) return null;
+    const rawTypeField = raw.readUInt32LE(0);
+    const hasFileReference = Boolean(rawTypeField & (1 << 25));
+    const hasWebLocation = Boolean(rawTypeField & (1 << 24));
+    if (hasWebLocation) return null;
+    const typeId = rawTypeField & 0x00ffffff;
+    const dcId = raw.readUInt32LE(4);
+    if (dcId < 1 || dcId > 10) return null;
+
+    let cursor = 8;
+    let fileReference = Buffer.alloc(0);
+    if (hasFileReference) {
+      const nextCursor = readTlStringOffset(raw, cursor);
+      const first = raw[cursor];
+      if (first === 254 && cursor + 4 <= raw.length) {
+        const len = raw[cursor + 1] | (raw[cursor + 2] << 8) | (raw[cursor + 3] << 16);
+        fileReference = Buffer.from(
+          raw.subarray(cursor + 4, Math.min(raw.length, cursor + 4 + len))
+        );
+      } else if (cursor + 1 <= raw.length) {
+        fileReference = Buffer.from(
+          raw.subarray(cursor + 1, Math.min(raw.length, cursor + 1 + first))
+        );
+      }
+      cursor = nextCursor;
+    }
+
+    if (cursor + 16 > raw.length) return null;
+    const mediaId = raw.readBigUInt64LE(cursor);
+    const accessHash = raw.readBigInt64LE(cursor + 8);
+    return {
+      dcId,
+      mediaKind: KIND_BY_TYPE_ID[typeId] ?? 'unknown',
+      mediaId,
+      accessHash,
+      fileReference,
+    };
+  } catch {
+    return null;
   }
 }
 

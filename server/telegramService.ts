@@ -1,3 +1,5 @@
+import { createRequire } from 'node:module';
+import type { Request, Response } from 'express';
 import QRCode from 'qrcode';
 import { Api, Logger, TelegramClient, password, sessions } from 'telegram';
 import { NewMessage, type NewMessageEvent } from 'telegram/events/index.js';
@@ -9,7 +11,11 @@ import type {
   TelegramMediaKind,
   TelegramServerStatus,
 } from '../src/types.ts';
-import { encodeTelegramFileId } from './telegramFileId.ts';
+import { encodeTelegramFileId, extractTelegramDocumentLocation } from './telegramFileId.ts';
+
+const require = createRequire(import.meta.url);
+type GramBigInt = NonNullable<Parameters<TelegramClient['iterDownload']>[0]['offset']>;
+const toGramBigInt = require('big-integer') as (val: number | string) => GramBigInt;
 
 const DEFAULT_DC_ENDPOINT = '149.154.167.50:443 (Telegram MTProto DC2)';
 
@@ -27,8 +33,47 @@ interface UserTelegramSession {
 }
 
 const sessionsByUid = new Map<string, UserTelegramSession>();
+const telegramMediaByFileId = new Map<
+  string,
+  { uid: string; media: Api.TypeMessageMedia; mimeType: string; fileSizeBytes: number }
+>();
+
+let publicBridgeUid: string | null = null;
+let botClient: TelegramClient | null = null;
+let botClientPromise: Promise<TelegramClient | null> | null = null;
 
 let cachedReachability: { ok: boolean; checkedAt: number } = { ok: false, checkedAt: 0 };
+
+function getTelegramBotToken(): string {
+  return process.env.TELEGRAM_BOT_TOKEN?.trim() ?? '';
+}
+
+export function isBotStreamingConfigured(): boolean {
+  return Boolean(getTelegramApiCredentials() && getTelegramBotToken());
+}
+
+async function ensureBotMtprotoClient(): Promise<TelegramClient | null> {
+  const creds = getTelegramApiCredentials();
+  const botToken = getTelegramBotToken();
+  if (!creds || !botToken) return null;
+  if (botClient?.connected) return botClient;
+  if (!botClientPromise) {
+    botClientPromise = (async () => {
+      try {
+        const client = createGramClient(creds.apiId, creds.apiHash);
+        await client.start({ botAuthToken: botToken });
+        botClient = client;
+        return client;
+      } catch {
+        botClient = null;
+        return null;
+      } finally {
+        botClientPromise = null;
+      }
+    })();
+  }
+  return botClientPromise;
+}
 
 export function getTelegramApiCredentials(): { apiId: number; apiHash: string } | null {
   const apiId = Number(process.env.TELEGRAM_API_ID);
@@ -74,7 +119,10 @@ function formatUnixTime(unixSec?: number): string {
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
 }
 
-function extractFileAttachmentFromMedia(media: unknown): FileAttachment | undefined {
+function extractFileAttachmentFromMedia(
+  media: unknown,
+  uid?: string
+): FileAttachment | undefined {
   if (media instanceof Api.MessageMediaDocument && media.document instanceof Api.Document) {
     const doc = media.document;
     let mediaKind: TelegramMediaKind = 'document';
@@ -99,13 +147,18 @@ function extractFileAttachmentFromMedia(media: unknown): FileAttachment | undefi
       mediaId: BigInt(String(doc.id ?? '0')),
       accessHash: BigInt(String(doc.accessHash ?? '0')),
     });
+    const mimeType = doc.mimeType || 'application/octet-stream';
+    const fileSizeBytes = Number(doc.size ?? 0) || 0;
+    if (uid) {
+      telegramMediaByFileId.set(`${uid}:${fileId}`, { uid, media, mimeType, fileSizeBytes });
+    }
 
     return {
       fileId,
       fileUniqueId,
       fileName,
-      mimeType: doc.mimeType || 'application/octet-stream',
-      fileSizeBytes: Number(doc.size ?? 0),
+      mimeType,
+      fileSizeBytes,
       mediaKind,
       dcId,
     };
@@ -120,6 +173,14 @@ function extractFileAttachmentFromMedia(media: unknown): FileAttachment | undefi
       mediaId: BigInt(String(photo.id ?? '0')),
       accessHash: BigInt(String(photo.accessHash ?? '0')),
     });
+    if (uid) {
+      telegramMediaByFileId.set(`${uid}:${fileId}`, {
+        uid,
+        media,
+        mimeType: 'image/jpeg',
+        fileSizeBytes: 0,
+      });
+    }
 
     return {
       fileId,
@@ -226,7 +287,7 @@ async function finalizeAuthorizedClient(
           (chatEntity as { firstName?: string })?.firstName ||
           senderName;
 
-        const fileAttachment = extractFileAttachmentFromMedia(msg.media);
+        const fileAttachment = extractFileAttachmentFromMedia(msg.media, uid);
         const normalized: Message = {
           id: `tg-m-${msg.id}-${Date.now()}`,
           chatId,
@@ -264,7 +325,28 @@ export async function getTelegramStatus(uid?: string): Promise<TelegramServerSta
     account: entry?.account,
     qrDataUrl: entry?.qrDataUrl,
     passwordHint: entry?.passwordHint,
+    publicBridgeActive: Boolean(publicBridgeUid && (!uid || publicBridgeUid === uid)),
+    botStreamingReady: isBotStreamingConfigured() || Boolean(getTelegramBotToken()),
   };
+}
+
+export function setPublicTelegramBridge(uid: string, enabled: boolean): boolean {
+  const entry = sessionsByUid.get(uid);
+  if (enabled) {
+    if (!entry?.connected) return false;
+    publicBridgeUid = uid;
+    return true;
+  }
+  if (publicBridgeUid === uid) {
+    publicBridgeUid = null;
+  }
+  return true;
+}
+
+export function hasActivePublicBridge(): boolean {
+  if (!publicBridgeUid) return false;
+  const entry = sessionsByUid.get(publicBridgeUid);
+  return Boolean(entry?.client && entry.connected);
 }
 
 export async function startPhoneLogin(uid: string, rawPhone: string): Promise<TelegramServerStatus> {
@@ -505,7 +587,7 @@ export async function syncTelegramDialogs(
     });
 
     if (d.message) {
-      const fileAttachment = extractFileAttachmentFromMedia(d.message.media);
+      const fileAttachment = extractFileAttachmentFromMedia(d.message.media, uid);
       messagesByChat[chatId] = [
         {
           id: `tg-m-${d.message.id}`,
@@ -553,7 +635,331 @@ export async function sendTelegramChatMessage(
   };
 }
 
+export function getTelegramMediaInfoForFileId(
+  uid: string,
+  fileId: string
+): { mimeType: string; fileSizeBytes: number } | null {
+  const entry = telegramMediaByFileId.get(`${uid}:${fileId}`);
+  if (entry) {
+    return { mimeType: entry.mimeType, fileSizeBytes: entry.fileSizeBytes };
+  }
+  const session = sessionsByUid.get(uid);
+  if (session?.connected) {
+    const loc = extractTelegramDocumentLocation(fileId);
+    if (loc) {
+      const mimeType =
+        loc.mediaKind === 'video'
+          ? 'video/mp4'
+          : loc.mediaKind === 'photo'
+            ? 'image/jpeg'
+            : loc.mediaKind === 'audio'
+              ? 'audio/mpeg'
+              : loc.mediaKind === 'voice'
+                ? 'audio/ogg'
+                : 'application/octet-stream';
+      return { mimeType, fileSizeBytes: 0 };
+    }
+  }
+  return null;
+}
+
+export async function downloadTelegramMediaByFileId(
+  uid: string,
+  fileId: string
+): Promise<{ buffer: Buffer; mimeType: string } | null> {
+  const record = telegramMediaByFileId.get(`${uid}:${fileId}`);
+  const entry = sessionsByUid.get(uid);
+  if (!record || !entry?.client || !entry.connected) {
+    return null;
+  }
+  try {
+    const downloaded: unknown = await entry.client.downloadMedia(record.media, {});
+    if (Buffer.isBuffer(downloaded)) {
+      return { buffer: downloaded, mimeType: record.mimeType };
+    }
+    if (downloaded instanceof Uint8Array) {
+      return { buffer: Buffer.from(downloaded), mimeType: record.mimeType };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function streamTelegramMediaToResponse(
+  uid: string,
+  fileId: string,
+  req: Request,
+  res: Response
+): Promise<boolean> {
+  const entry = sessionsByUid.get(uid);
+  if (!entry?.client || !entry.connected) {
+    return false;
+  }
+
+  const record = telegramMediaByFileId.get(`${uid}:${fileId}`);
+  const CHUNK_SIZE = 512 * 1024;
+  const ALIGN = 4096;
+
+  if (record && record.fileSizeBytes > 0) {
+    const total = record.fileSizeBytes;
+    let start = 0;
+    let end = total - 1;
+    let isRanged = false;
+
+    const rangeHeader = req.headers.range;
+    if (rangeHeader) {
+      const match = /bytes=(\d+)-(\d*)/.exec(rangeHeader);
+      if (match) {
+        const parsedStart = Number(match[1]);
+        const parsedEnd = match[2] ? Math.min(total - 1, Number(match[2])) : total - 1;
+        if (parsedStart >= 0 && parsedStart < total && parsedEnd >= parsedStart) {
+          start = parsedStart;
+          end = parsedEnd;
+          isRanged = true;
+        } else {
+          res.status(416);
+          res.setHeader('Content-Range', `bytes */${total}`);
+          res.end();
+          return true;
+        }
+      }
+    }
+
+    const alignedStart = start - (start % ALIGN);
+    let skipBytes = start - alignedStart;
+    let remaining = end - start + 1;
+    let headersSent = false;
+
+    const iter = entry.client.iterDownload({
+      file: record.media,
+      offset: toGramBigInt(alignedStart),
+      requestSize: CHUNK_SIZE,
+      chunkSize: CHUNK_SIZE,
+      fileSize: toGramBigInt(total),
+    });
+
+    try {
+      for await (const rawChunk of iter) {
+        if (res.destroyed || res.closed) break;
+        const buf = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+        if (!headersSent) {
+          res.setHeader('Accept-Ranges', 'bytes');
+          res.setHeader('Content-Type', record.mimeType || 'application/octet-stream');
+          res.setHeader('Cache-Control', 'private, max-age=300');
+          if (isRanged) {
+            res.status(206);
+            res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+            res.setHeader('Content-Length', String(end - start + 1));
+          } else {
+            res.status(200);
+            res.setHeader('Content-Length', String(total));
+          }
+          headersSent = true;
+        }
+
+        let slice = buf;
+        if (skipBytes > 0) {
+          if (skipBytes >= slice.length) {
+            skipBytes -= slice.length;
+            continue;
+          }
+          slice = slice.subarray(skipBytes);
+          skipBytes = 0;
+        }
+
+        if (slice.length > remaining) {
+          slice = slice.subarray(0, remaining);
+        }
+
+        if (slice.length > 0) {
+          const ok = res.write(slice);
+          remaining -= slice.length;
+          if (!ok && !res.destroyed && !res.closed) {
+            await new Promise<void>((resolve) => res.once('drain', resolve));
+          }
+        }
+        if (remaining <= 0) break;
+      }
+
+      if (headersSent && !res.writableEnded) {
+        res.end();
+      }
+      return headersSent;
+    } catch {
+      if (headersSent && !res.writableEnded) {
+        res.end();
+      }
+      return headersSent;
+    }
+  }
+
+  if (record) {
+    const small = await downloadTelegramMediaByFileId(uid, fileId);
+    if (!small) return false;
+    const total = small.buffer.length;
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Content-Type', small.mimeType || 'application/octet-stream');
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    const rangeHeader = req.headers.range;
+    if (rangeHeader) {
+      const match = /bytes=(\d+)-(\d*)/.exec(rangeHeader);
+      if (match) {
+        const start = Number(match[1]);
+        const end = match[2] ? Math.min(total - 1, Number(match[2])) : total - 1;
+        if (start >= 0 && start < total && end >= start) {
+          res.status(206);
+          res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+          res.setHeader('Content-Length', String(end - start + 1));
+          res.send(small.buffer.subarray(start, end + 1));
+          return true;
+        }
+      }
+    }
+    res.setHeader('Content-Length', String(total));
+    res.send(small.buffer);
+    return true;
+  }
+
+  const loc = extractTelegramDocumentLocation(fileId);
+  if (!loc) return false;
+
+  const inputLoc = new Api.InputDocumentFileLocation({
+    id: toGramBigInt(loc.mediaId.toString()),
+    accessHash: toGramBigInt(loc.accessHash.toString()),
+    fileReference: loc.fileReference,
+    thumbSize: '',
+  });
+  const mimeType =
+    loc.mediaKind === 'video'
+      ? 'video/mp4'
+      : loc.mediaKind === 'photo'
+        ? 'image/jpeg'
+        : loc.mediaKind === 'audio'
+          ? 'audio/mpeg'
+          : loc.mediaKind === 'voice'
+            ? 'audio/ogg'
+            : 'application/octet-stream';
+
+  let headersSent = false;
+  const iter = entry.client.iterDownload({
+    file: inputLoc,
+    offset: toGramBigInt(0),
+    requestSize: CHUNK_SIZE,
+    chunkSize: CHUNK_SIZE,
+    dcId: loc.dcId,
+  });
+
+  try {
+    for await (const rawChunk of iter) {
+      if (res.destroyed || res.closed) break;
+      const buf = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+      if (!headersSent) {
+        res.status(200);
+        res.setHeader('Content-Type', mimeType);
+        res.setHeader('Cache-Control', 'private, max-age=300');
+        headersSent = true;
+      }
+      if (buf.length > 0) {
+        const ok = res.write(buf);
+        if (!ok && !res.destroyed && !res.closed) {
+          await new Promise<void>((resolve) => res.once('drain', resolve));
+        }
+      }
+    }
+    if (headersSent && !res.writableEnded) {
+      res.end();
+    }
+    return headersSent;
+  } catch {
+    if (headersSent && !res.writableEnded) {
+      res.end();
+    }
+    return headersSent;
+  }
+}
+
+export async function streamPublicTelegramMediaToResponse(
+  fileId: string,
+  req: Request,
+  res: Response
+): Promise<boolean> {
+  if (publicBridgeUid && hasActivePublicBridge()) {
+    const streamedFromBridge = await streamTelegramMediaToResponse(
+      publicBridgeUid,
+      fileId,
+      req,
+      res
+    );
+    if (streamedFromBridge) return true;
+  }
+
+  const client = await ensureBotMtprotoClient();
+  if (!client) return false;
+
+  const loc = extractTelegramDocumentLocation(fileId);
+  if (!loc) return false;
+
+  const CHUNK_SIZE = 512 * 1024;
+  const inputLoc = new Api.InputDocumentFileLocation({
+    id: toGramBigInt(loc.mediaId.toString()),
+    accessHash: toGramBigInt(loc.accessHash.toString()),
+    fileReference: loc.fileReference,
+    thumbSize: '',
+  });
+  const mimeType =
+    loc.mediaKind === 'video'
+      ? 'video/mp4'
+      : loc.mediaKind === 'photo'
+        ? 'image/jpeg'
+        : loc.mediaKind === 'audio'
+          ? 'audio/mpeg'
+          : loc.mediaKind === 'voice'
+            ? 'audio/ogg'
+            : 'application/octet-stream';
+
+  let headersSent = false;
+  const iter = client.iterDownload({
+    file: inputLoc,
+    offset: toGramBigInt(0),
+    requestSize: CHUNK_SIZE,
+    chunkSize: CHUNK_SIZE,
+    dcId: loc.dcId,
+  });
+
+  try {
+    for await (const rawChunk of iter) {
+      if (res.destroyed || res.closed) break;
+      const buf = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+      if (!headersSent) {
+        res.status(200);
+        res.setHeader('Content-Type', mimeType);
+        res.setHeader('Cache-Control', 'public, max-age=300');
+        headersSent = true;
+      }
+      if (buf.length > 0) {
+        const ok = res.write(buf);
+        if (!ok && !res.destroyed && !res.closed) {
+          await new Promise<void>((resolve) => res.once('drain', resolve));
+        }
+      }
+    }
+    if (headersSent && !res.writableEnded) {
+      res.end();
+    }
+    return headersSent;
+  } catch {
+    if (headersSent && !res.writableEnded) {
+      res.end();
+    }
+    return headersSent;
+  }
+}
+
 export async function disconnectTelegram(uid: string): Promise<TelegramServerStatus> {
+  if (publicBridgeUid === uid) {
+    publicBridgeUid = null;
+  }
   const entry = sessionsByUid.get(uid);
   if (entry?.client) {
     try {
@@ -563,5 +969,10 @@ export async function disconnectTelegram(uid: string): Promise<TelegramServerSta
     }
   }
   sessionsByUid.delete(uid);
+  for (const key of telegramMediaByFileId.keys()) {
+    if (key.startsWith(`${uid}:`)) {
+      telegramMediaByFileId.delete(key);
+    }
+  }
   return getTelegramStatus(uid);
 }

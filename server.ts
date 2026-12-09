@@ -2,16 +2,24 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth as getAdminAuth } from 'firebase-admin/auth';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   disconnectTelegram,
+  getTelegramMediaInfoForFileId,
   getTelegramStatus,
+  hasActivePublicBridge,
+  isBotStreamingConfigured,
   sendTelegramChatMessage,
+  setPublicTelegramBridge,
   startOrPollQrLogin,
   startPhoneLogin,
+  streamPublicTelegramMediaToResponse,
+  streamTelegramMediaToResponse,
   syncTelegramDialogs,
   verifyPhoneCode,
   verifyTwoFactorPassword,
@@ -30,6 +38,7 @@ import type {
   FileAttachment,
   Message,
   PollAttachment,
+  PublicVideoItem,
   StoryItem,
   TelegramMediaKind,
   UserSettings,
@@ -449,6 +458,37 @@ for (const auto& group : highlighter.languageGroups()) {
       },
       reactions: [],
     },
+    (() => {
+      const demoPath = path.resolve(process.cwd(), 'server/assets/mygram_demo.mp4');
+      const demoBytes = fs.existsSync(demoPath) ? fs.readFileSync(demoPath).length : 31900;
+      const ids = encodeTelegramFileId({
+        mediaKind: 'video',
+        dcId: 2,
+        mediaId: 7719283746152435n,
+        accessHash: -1298374651928374n,
+      });
+      return {
+        id: 'm-15',
+        chatId: 'chat-core',
+        senderId: 'u-nadia',
+        senderName: 'Nadia Karim',
+        senderHandle: '@nadia_ui',
+        text: 'Telegram file_id video preview clip ready — click Show Video or Inspect file_id.',
+        timestamp: '09:11',
+        isOutgoing: false,
+        status: 'read' as const,
+        fileAttachment: {
+          fileId: ids.fileId,
+          fileUniqueId: ids.fileUniqueId,
+          fileName: 'mygram_mtproto_demo.mp4',
+          mimeType: 'video/mp4',
+          fileSizeBytes: demoBytes,
+          mediaKind: 'video' as const,
+          dcId: 2,
+        },
+        reactions: [{ emoji: '🎬', count: 6, reacted: true }],
+      };
+    })(),
   ],
   'chat-secret': [
     {
@@ -869,6 +909,17 @@ app.post('/api/telegram/disconnect', requireFirebaseAuth, async (req, res) => {
   telegramMessagesByUid.delete(uid);
   const status = await disconnectTelegram(uid);
   res.json(status);
+});
+
+app.post('/api/telegram/public-bridge', requireFirebaseAuth, async (req, res) => {
+  const uid = (req as AuthenticatedRequest).authUser!.uid;
+  const enabled = Boolean(req.body?.enabled);
+  const ok = setPublicTelegramBridge(uid, enabled);
+  if (!ok) {
+    return res.status(400).json({ error: 'Connect your Telegram account before enabling the public bridge.' });
+  }
+  const status = await getTelegramStatus(uid);
+  return res.json(status);
 });
 
 app.get('/api/bootstrap', requireFirebaseAuth, async (req, res) => {
@@ -1358,6 +1409,177 @@ app.delete('/api/chats/:chatId/messages/:messageId', requireFirebaseAuth, (req, 
   res.json({ deleted: true });
 });
 
+const MEDIA_CACHE_DIR = '/tmp/mygram-media';
+fs.mkdirSync(MEDIA_CACHE_DIR, { recursive: true });
+
+interface StoredMediaEntry {
+  filePath: string;
+  fileSizeBytes: number;
+  mimeType: string;
+  fileName: string;
+  mediaKind: TelegramMediaKind;
+  ephem: boolean;
+}
+
+const uploadedMediaStore = new Map<string, StoredMediaEntry>();
+const mediaTicketStore = new Map<string, { uid: string; expiresAt: number }>();
+const MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB
+const MAX_MEDIA_STORE_BYTES = 4 * 1024 * 1024 * 1024; // 4 GB LRU disk cap
+let totalMediaStoreBytes = 0;
+
+function mediaDiskPathForFileId(fileId: string): string {
+  const hash = crypto.createHash('sha256').update(fileId).digest('hex');
+  return path.join(MEDIA_CACHE_DIR, `${hash}.bin`);
+}
+
+function safeUnlink(filePath: string) {
+  try {
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+    }
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
+function storeUploadedMedia(fileId: string, entry: StoredMediaEntry) {
+  const existing = uploadedMediaStore.get(fileId);
+  if (existing) {
+    totalMediaStoreBytes -= existing.fileSizeBytes;
+    if (existing.ephem && existing.filePath !== entry.filePath) {
+      safeUnlink(existing.filePath);
+    }
+    uploadedMediaStore.delete(fileId);
+  }
+  while (totalMediaStoreBytes + entry.fileSizeBytes > MAX_MEDIA_STORE_BYTES && uploadedMediaStore.size > 0) {
+    const oldestKey = uploadedMediaStore.keys().next().value;
+    if (!oldestKey) break;
+    const oldest = uploadedMediaStore.get(oldestKey);
+    if (oldest) {
+      totalMediaStoreBytes -= oldest.fileSizeBytes;
+      if (oldest.ephem) {
+        safeUnlink(oldest.filePath);
+      }
+    }
+    uploadedMediaStore.delete(oldestKey);
+  }
+  uploadedMediaStore.set(fileId, entry);
+  totalMediaStoreBytes += entry.fileSizeBytes;
+}
+
+const publicAllowedFileIds = new Set<string>();
+const publicVideoCatalog: PublicVideoItem[] = [];
+
+function upsertPublicVideoItem(item: PublicVideoItem) {
+  publicAllowedFileIds.add(item.fileId);
+  const idx = publicVideoCatalog.findIndex((v) => v.fileId === item.fileId);
+  if (idx >= 0) {
+    publicVideoCatalog[idx] = item;
+  } else {
+    publicVideoCatalog.unshift(item);
+  }
+}
+
+(() => {
+  try {
+    const demoPath = path.resolve(process.cwd(), 'server/assets/mygram_demo.mp4');
+    if (fs.existsSync(demoPath)) {
+      const stat = fs.statSync(demoPath);
+      const ids = encodeTelegramFileId({
+        mediaKind: 'video',
+        dcId: 2,
+        mediaId: 7719283746152435n,
+        accessHash: -1298374651928374n,
+      });
+      storeUploadedMedia(ids.fileId, {
+        filePath: demoPath,
+        fileSizeBytes: stat.size,
+        mimeType: 'video/mp4',
+        fileName: 'mygram_mtproto_demo.mp4',
+        mediaKind: 'video',
+        ephem: false,
+      });
+      upsertPublicVideoItem({
+        fileId: ids.fileId,
+        title: 'mygram Channel Demo Stream (MP4)',
+        mimeType: 'video/mp4',
+        fileSizeBytes: stat.size,
+        mediaKind: 'video',
+        publishedAt: formatTimeNow(),
+      });
+    }
+  } catch {
+    // Ignore missing optional demo mp4
+  }
+})();
+
+function streamDiskFileToResponse(
+  filePath: string,
+  total: number,
+  mimeType: string,
+  req: Request,
+  res: Response
+) {
+  const rangeHeader = req.headers.range;
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Content-Type', mimeType || 'application/octet-stream');
+  res.setHeader('Cache-Control', 'private, max-age=300');
+
+  if (rangeHeader && total > 0) {
+    const match = /bytes=(\d+)-(\d*)/.exec(rangeHeader);
+    if (match) {
+      const start = Number(match[1]);
+      const end = match[2] ? Math.min(total - 1, Number(match[2])) : total - 1;
+      if (start >= 0 && start < total && end >= start) {
+        res.status(206);
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+        res.setHeader('Content-Length', String(end - start + 1));
+        const stream = fs.createReadStream(filePath, { start, end });
+        stream.on('error', () => {
+          if (!res.headersSent) res.status(500).end();
+          else res.end();
+        });
+        req.on('close', () => stream.destroy());
+        return stream.pipe(res);
+      }
+      res.status(416);
+      res.setHeader('Content-Range', `bytes */${total}`);
+      return res.end();
+    }
+  }
+
+  res.setHeader('Content-Length', String(total));
+  const stream = fs.createReadStream(filePath);
+  stream.on('error', () => {
+    if (!res.headersSent) res.status(500).end();
+    else res.end();
+  });
+  req.on('close', () => stream.destroy());
+  return stream.pipe(res);
+}
+
+function verifyMediaTicket(ticket?: string): string | null {
+  if (!ticket) return null;
+  const entry = mediaTicketStore.get(ticket);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    mediaTicketStore.delete(ticket);
+    return null;
+  }
+  return entry.uid;
+}
+
+app.post('/api/files/media-ticket', requireFirebaseAuth, (req, res) => {
+  const uid = (req as AuthenticatedRequest).authUser!.uid;
+  const now = Date.now();
+  for (const [k, v] of mediaTicketStore.entries()) {
+    if (now > v.expiresAt) mediaTicketStore.delete(k);
+  }
+  const ticket = crypto.randomBytes(16).toString('hex');
+  mediaTicketStore.set(ticket, { uid, expiresAt: now + 30 * 60 * 1000 });
+  res.json({ ticket });
+});
+
 app.post('/api/files/inspect-id', requireFirebaseAuth, (req, res) => {
   const fileId = typeof req.body?.fileId === 'string' ? req.body.fileId : '';
   res.json(decodeTelegramFileId(fileId));
@@ -1397,6 +1619,396 @@ app.post('/api/files/register', requireFirebaseAuth, (req, res) => {
     dcId,
   });
   res.status(201).json(attachment);
+});
+
+app.post('/api/files/upload', requireFirebaseAuth, async (req, res) => {
+  req.setTimeout(0);
+  res.setTimeout(0);
+
+  const validKinds: TelegramMediaKind[] = [
+    'document',
+    'photo',
+    'video',
+    'audio',
+    'voice',
+    'sticker',
+  ];
+  const rawName = String(req.headers['x-file-name'] ?? 'telegram_media.mp4');
+  let fileName = 'telegram_media.mp4';
+  try {
+    fileName = decodeURIComponent(rawName).trim().slice(0, 120) || 'telegram_media.mp4';
+  } catch {
+    fileName = rawName.trim().slice(0, 120) || 'telegram_media.mp4';
+  }
+  const rawKind = String(req.headers['x-media-kind'] ?? 'video');
+  const mediaKind = validKinds.includes(rawKind as TelegramMediaKind)
+    ? (rawKind as TelegramMediaKind)
+    : 'video';
+  const rawMime = String(req.headers['x-mime-type'] ?? 'video/mp4').trim().slice(0, 80);
+  const mimeType = rawMime || 'video/mp4';
+  const rawFileId =
+    typeof req.headers['x-file-id'] === 'string' && req.headers['x-file-id'].trim()
+      ? req.headers['x-file-id'].trim()
+      : undefined;
+  const dcId = Number(req.headers['x-dc-id'] ?? 2) || 2;
+
+  const tmpPath = path.join(
+    MEDIA_CACHE_DIR,
+    `upload_${Date.now()}_${crypto.randomBytes(6).toString('hex')}.part`
+  );
+  const writeStream = fs.createWriteStream(tmpPath);
+  let bytesWritten = 0;
+  let aborted = false;
+
+  try {
+    for await (const rawChunk of req) {
+      const buf = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+      bytesWritten += buf.length;
+      if (bytesWritten > MAX_UPLOAD_BYTES) {
+        aborted = true;
+        writeStream.destroy();
+        safeUnlink(tmpPath);
+        return res.status(413).json({
+          error: 'File exceeds the 2 GB maximum streaming upload limit',
+        });
+      }
+      if (!writeStream.write(buf)) {
+        await new Promise<void>((resolve, reject) => {
+          writeStream.once('drain', resolve);
+          writeStream.once('error', reject);
+        });
+      }
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      writeStream.once('finish', resolve);
+      writeStream.once('error', reject);
+      writeStream.end();
+    });
+
+    if (aborted) return;
+
+    if (bytesWritten === 0) {
+      safeUnlink(tmpPath);
+      return res.status(400).json({ error: 'Non-empty binary media payload is required' });
+    }
+
+    const attachment = createFileAttachment({
+      fileId: rawFileId,
+      fileName,
+      mimeType,
+      fileSizeBytes: bytesWritten,
+      mediaKind,
+      dcId,
+    });
+
+    const finalPath = mediaDiskPathForFileId(attachment.fileId);
+    fs.renameSync(tmpPath, finalPath);
+
+    storeUploadedMedia(attachment.fileId, {
+      filePath: finalPath,
+      fileSizeBytes: bytesWritten,
+      mimeType: attachment.mimeType,
+      fileName: attachment.fileName,
+      mediaKind: attachment.mediaKind,
+      ephem: true,
+    });
+
+    return res.status(201).json(attachment);
+  } catch {
+    writeStream.destroy();
+    safeUnlink(tmpPath);
+    if (!res.headersSent) {
+      return res.status(500).json({ error: 'Failed to stream uploaded media to disk' });
+    }
+  }
+});
+
+app.get('/api/files/probe/:fileId', requireFirebaseAuth, (req, res) => {
+  const uid = (req as AuthenticatedRequest).authUser!.uid;
+  const fileId = String(req.params.fileId ?? '').trim();
+  const uploaded = uploadedMediaStore.get(fileId);
+  if (uploaded && fs.existsSync(uploaded.filePath)) {
+    return res.json({
+      available: true,
+      source: 'uploaded',
+      mimeType: uploaded.mimeType,
+      fileSizeBytes: uploaded.fileSizeBytes,
+    });
+  }
+  const tgInfo = getTelegramMediaInfoForFileId(uid, fileId);
+  if (tgInfo) {
+    return res.json({
+      available: true,
+      source: 'telegram_mtproto',
+      mimeType: tgInfo.mimeType,
+      fileSizeBytes: tgInfo.fileSizeBytes,
+    });
+  }
+  if (process.env.TELEGRAM_BOT_TOKEN?.trim()) {
+    return res.json({
+      available: true,
+      source: 'telegram_bot_api',
+    });
+  }
+  return res.json({ available: false, source: 'none' });
+});
+
+app.get('/api/files/media/:fileId', async (req, res) => {
+  const authUser = await verifyBearerToken(req.headers.authorization);
+  const ticketUid = verifyMediaTicket(
+    typeof req.query.ticket === 'string' ? req.query.ticket : undefined
+  );
+  const uid = authUser?.emailVerified ? authUser.uid : ticketUid;
+  if (!uid) {
+    return res.status(401).json({ error: 'Authentication required' });
+  }
+
+  const fileId = String(req.params.fileId ?? '').trim();
+  if (!fileId) {
+    return res.status(400).json({ error: 'fileId is required' });
+  }
+
+  const mediaEntry = uploadedMediaStore.get(fileId);
+  if (mediaEntry && fs.existsSync(mediaEntry.filePath)) {
+    return streamDiskFileToResponse(
+      mediaEntry.filePath,
+      mediaEntry.fileSizeBytes,
+      mediaEntry.mimeType,
+      req,
+      res
+    );
+  }
+
+  const streamedMtproto = await streamTelegramMediaToResponse(uid, fileId, req, res);
+  if (streamedMtproto) {
+    return;
+  }
+
+  if (process.env.TELEGRAM_BOT_TOKEN?.trim()) {
+    try {
+      const botToken = process.env.TELEGRAM_BOT_TOKEN.trim();
+      const getFileRes = await fetch(
+        `https://api.telegram.org/bot${botToken}/getFile?file_id=${encodeURIComponent(fileId)}`
+      );
+      if (getFileRes.ok) {
+        const gfJson = (await getFileRes.json()) as {
+          ok?: boolean;
+          result?: { file_path?: string };
+        };
+        const remoteFilePath = gfJson.result?.file_path;
+        if (gfJson.ok && remoteFilePath) {
+          const dlRes = await fetch(
+            `https://api.telegram.org/file/bot${botToken}/${remoteFilePath}`
+          );
+          if (dlRes.ok && dlRes.body) {
+            const diskPath = mediaDiskPathForFileId(fileId);
+            const mime =
+              dlRes.headers.get('content-type') ||
+              (remoteFilePath.endsWith('.mp4') ? 'video/mp4' : 'application/octet-stream');
+            await pipeline(
+              Readable.fromWeb(dlRes.body as unknown as import('node:stream/web').ReadableStream),
+              fs.createWriteStream(diskPath)
+            );
+            const stat = fs.statSync(diskPath);
+            const cached: StoredMediaEntry = {
+              filePath: diskPath,
+              fileSizeBytes: stat.size,
+              mimeType: mime,
+              fileName: path.basename(remoteFilePath),
+              mediaKind: mime.startsWith('video/') ? 'video' : 'document',
+              ephem: true,
+            };
+            storeUploadedMedia(fileId, cached);
+            return streamDiskFileToResponse(
+              cached.filePath,
+              cached.fileSizeBytes,
+              cached.mimeType,
+              req,
+              res
+            );
+          }
+        }
+      }
+    } catch {
+      // Ignore upstream bot API fetch errors and fall through to 404
+    }
+  }
+
+  if (!res.headersSent) {
+    return res.status(404).json({
+      error: 'No media stream found for this file_id locally or on connected Telegram session',
+      code: 'MEDIA_NOT_FOUND',
+    });
+  }
+});
+
+app.get('/api/public/videos', (_req, res) => {
+  res.json({
+    videos: publicVideoCatalog,
+    publicBridgeActive: hasActivePublicBridge(),
+    botStreamingReady: isBotStreamingConfigured() || Boolean(process.env.TELEGRAM_BOT_TOKEN?.trim()),
+  });
+});
+
+app.post('/api/public/publish', requireFirebaseAuth, (req, res) => {
+  const fileId = typeof req.body?.fileId === 'string' ? req.body.fileId.trim() : '';
+  if (!fileId) {
+    return res.status(400).json({ error: 'fileId is required' });
+  }
+  const uploaded = uploadedMediaStore.get(fileId);
+  const title =
+    typeof req.body?.title === 'string' && req.body.title.trim()
+      ? req.body.title.trim().slice(0, 120)
+      : uploaded?.fileName || `Channel Media (${fileId.slice(0, 12)}...)`;
+  const mimeType =
+    typeof req.body?.mimeType === 'string' && req.body.mimeType.trim()
+      ? req.body.mimeType.trim()
+      : uploaded?.mimeType || 'video/mp4';
+  const fileSizeBytes =
+    typeof req.body?.fileSizeBytes === 'number' && Number.isFinite(req.body.fileSizeBytes)
+      ? req.body.fileSizeBytes
+      : uploaded?.fileSizeBytes || 0;
+  const mediaKind: TelegramMediaKind =
+    req.body?.mediaKind === 'photo' ||
+    req.body?.mediaKind === 'audio' ||
+    req.body?.mediaKind === 'document' ||
+    req.body?.mediaKind === 'video'
+      ? req.body.mediaKind
+      : uploaded?.mediaKind || 'video';
+
+  const item: PublicVideoItem = {
+    fileId,
+    title,
+    mimeType,
+    fileSizeBytes,
+    mediaKind,
+    publishedAt: formatTimeNow(),
+  };
+  upsertPublicVideoItem(item);
+  return res.status(201).json(item);
+});
+
+app.delete('/api/public/publish/:fileId', requireFirebaseAuth, (req, res) => {
+  const fileId = String(req.params.fileId ?? '').trim();
+  publicAllowedFileIds.delete(fileId);
+  const idx = publicVideoCatalog.findIndex((v) => v.fileId === fileId);
+  if (idx >= 0) {
+    publicVideoCatalog.splice(idx, 1);
+  }
+  return res.json({ removed: true });
+});
+
+app.get('/api/public/probe/:fileId', (req, res) => {
+  const fileId = String(req.params.fileId ?? '').trim();
+  if (!fileId) {
+    return res.status(400).json({ available: false });
+  }
+  const decoded = decodeTelegramFileId(fileId);
+  const uploaded = uploadedMediaStore.get(fileId);
+  if (publicAllowedFileIds.has(fileId) && uploaded && fs.existsSync(uploaded.filePath)) {
+    return res.json({
+      available: true,
+      source: 'published',
+      mimeType: uploaded.mimeType,
+      fileSizeBytes: uploaded.fileSizeBytes,
+      decoded,
+    });
+  }
+  if (hasActivePublicBridge() || isBotStreamingConfigured() || Boolean(process.env.TELEGRAM_BOT_TOKEN?.trim())) {
+    return res.json({
+      available: true,
+      source: hasActivePublicBridge()
+        ? 'public_bridge'
+        : isBotStreamingConfigured()
+          ? 'bot_mtproto'
+          : 'bot_api',
+      mimeType: decoded.mediaKind === 'photo' ? 'image/jpeg' : decoded.mediaKind === 'audio' ? 'audio/mpeg' : 'video/mp4',
+      decoded,
+    });
+  }
+  return res.json({ available: false, source: 'none', decoded });
+});
+
+app.get('/api/public/media/:fileId', async (req, res) => {
+  const fileId = String(req.params.fileId ?? '').trim();
+  if (!fileId || !/^[A-Za-z0-9_-]{8,512}$/.test(fileId)) {
+    return res.status(400).json({ error: 'Valid Telegram file_id is required' });
+  }
+
+  const uploaded = uploadedMediaStore.get(fileId);
+  if (publicAllowedFileIds.has(fileId) && uploaded && fs.existsSync(uploaded.filePath)) {
+    return streamDiskFileToResponse(
+      uploaded.filePath,
+      uploaded.fileSizeBytes,
+      uploaded.mimeType,
+      req,
+      res
+    );
+  }
+
+  const streamedPublic = await streamPublicTelegramMediaToResponse(fileId, req, res);
+  if (streamedPublic) {
+    return;
+  }
+
+  if (process.env.TELEGRAM_BOT_TOKEN?.trim()) {
+    try {
+      const botToken = process.env.TELEGRAM_BOT_TOKEN.trim();
+      const getFileRes = await fetch(
+        `https://api.telegram.org/bot${botToken}/getFile?file_id=${encodeURIComponent(fileId)}`
+      );
+      if (getFileRes.ok) {
+        const gfJson = (await getFileRes.json()) as {
+          ok?: boolean;
+          result?: { file_path?: string };
+        };
+        const remoteFilePath = gfJson.result?.file_path;
+        if (gfJson.ok && remoteFilePath) {
+          const dlRes = await fetch(
+            `https://api.telegram.org/file/bot${botToken}/${remoteFilePath}`
+          );
+          if (dlRes.ok && dlRes.body) {
+            const diskPath = mediaDiskPathForFileId(fileId);
+            const mime =
+              dlRes.headers.get('content-type') ||
+              (remoteFilePath.endsWith('.mp4') ? 'video/mp4' : 'application/octet-stream');
+            await pipeline(
+              Readable.fromWeb(dlRes.body as unknown as import('node:stream/web').ReadableStream),
+              fs.createWriteStream(diskPath)
+            );
+            const stat = fs.statSync(diskPath);
+            const cached: StoredMediaEntry = {
+              filePath: diskPath,
+              fileSizeBytes: stat.size,
+              mimeType: mime,
+              fileName: path.basename(remoteFilePath),
+              mediaKind: mime.startsWith('video/') ? 'video' : 'document',
+              ephem: true,
+            };
+            storeUploadedMedia(fileId, cached);
+            publicAllowedFileIds.add(fileId);
+            return streamDiskFileToResponse(
+              cached.filePath,
+              cached.fileSizeBytes,
+              cached.mimeType,
+              req,
+              res
+            );
+          }
+        }
+      }
+    } catch {
+      // Ignore Bot API fetch error and fall through
+    }
+  }
+
+  if (!res.headersSent) {
+    return res.status(404).json({
+      error: 'No public or channel Bot/MTProto video stream available for this file_id.',
+      code: 'PUBLIC_MEDIA_NOT_FOUND',
+    });
+  }
 });
 
 app.post('/api/wallet/verify-boc', requireFirebaseAuth, (req, res) => {

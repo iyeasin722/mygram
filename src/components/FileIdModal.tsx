@@ -3,10 +3,13 @@ import {
   Check,
   Copy,
   FileCode2,
+  FileUp,
+  Globe,
   PlusCircle,
   Search,
   Send,
   ShieldCheck,
+  Video,
   X,
 } from 'lucide-react';
 import { COPY } from '../i18n';
@@ -16,6 +19,7 @@ import type {
   FileAttachment,
   TelegramMediaKind,
 } from '../types';
+import { uploadMediaWithProgress } from '../utils/uploadMedia';
 
 interface FileIdModalProps {
   open: boolean;
@@ -23,6 +27,7 @@ interface FileIdModalProps {
   initialFileId?: string;
   chatFiles: Array<{ chatTitle: string; attachment: FileAttachment }>;
   activeChatTitle?: string;
+  mediaTicket?: string | null;
   getIdToken: () => Promise<string | null>;
   onSendFileToActiveChat?: (attachment: FileAttachment) => Promise<void>;
   onClose: () => void;
@@ -41,7 +46,20 @@ function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 B';
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function detectMediaKind(mime: string, fileName: string): TelegramMediaKind {
+  const m = mime.toLowerCase();
+  const n = fileName.toLowerCase();
+  if (m.startsWith('image/') || /\.(png|jpe?g|gif|webp)$/.test(n)) {
+    return n.endsWith('.webp') ? 'sticker' : 'photo';
+  }
+  if (m.startsWith('video/') || /\.(mp4|mov|mkv|webm)$/.test(n)) return 'video';
+  if (m.includes('ogg') || n.endsWith('.oga')) return 'voice';
+  if (m.startsWith('audio/') || /\.(mp3|wav|flac|m4a)$/.test(n)) return 'audio';
+  return 'document';
 }
 
 export const FileIdModal: React.FC<FileIdModalProps> = ({
@@ -50,6 +68,7 @@ export const FileIdModal: React.FC<FileIdModalProps> = ({
   initialFileId,
   chatFiles,
   activeChatTitle,
+  mediaTicket,
   getIdToken,
   onSendFileToActiveChat,
   onClose,
@@ -59,19 +78,51 @@ export const FileIdModal: React.FC<FileIdModalProps> = ({
   const [fileIdInput, setFileIdInput] = useState('');
   const [decoded, setDecoded] = useState<DecodedFileIdInfo | null>(null);
   const [decoding, setDecoding] = useState(false);
+  const [probeState, setProbeState] = useState<{
+    available: boolean;
+    source?: string;
+    mimeType?: string;
+  } | null>(null);
+  const [mediaNonce, setMediaNonce] = useState(0);
 
   const [newName, setNewName] = useState('release_bundle.tar.gz');
+  const [newMime, setNewMime] = useState('application/octet-stream');
   const [newKind, setNewKind] = useState<TelegramMediaKind>('document');
   const [newDc, setNewDc] = useState(2);
   const [newSize, setNewSize] = useState('1048576');
   const [createdAttachment, setCreatedAttachment] = useState<FileAttachment | null>(null);
   const [registering, setRegistering] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [publishedIds, setPublishedIds] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const probeMediaAvailability = async (targetId: string) => {
+    try {
+      const token = await getIdToken();
+      const res = await fetch(`/api/files/probe/${encodeURIComponent(targetId)}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (res.ok) {
+        const info = (await res.json()) as {
+          available: boolean;
+          source?: string;
+          mimeType?: string;
+        };
+        setProbeState(info);
+      } else {
+        setProbeState({ available: false });
+      }
+    } catch {
+      setProbeState({ available: false });
+    }
+  };
 
   const inspectFileId = async (targetId: string) => {
     const trimmed = targetId.trim();
     if (!trimmed) return;
     setDecoding(true);
+    setProbeState(null);
     try {
       const token = await getIdToken();
       const res = await fetch('/api/files/inspect-id', {
@@ -85,6 +136,9 @@ export const FileIdModal: React.FC<FileIdModalProps> = ({
       if (res.ok) {
         const result: DecodedFileIdInfo = await res.json();
         setDecoded(result);
+        if (result.valid) {
+          void probeMediaAvailability(trimmed);
+        }
       }
     } finally {
       setDecoding(false);
@@ -98,9 +152,10 @@ export const FileIdModal: React.FC<FileIdModalProps> = ({
       setFileIdInput(initialFileId);
       void inspectFileId(initialFileId);
     } else if (chatFiles.length > 0 && !fileIdInput) {
-      const firstId = chatFiles[0].attachment.fileId;
-      setFileIdInput(firstId);
-      void inspectFileId(firstId);
+      const videoFirst =
+        chatFiles.find((f) => f.attachment.mediaKind === 'video') ?? chatFiles[0];
+      setFileIdInput(videoFirst.attachment.fileId);
+      void inspectFileId(videoFirst.attachment.fileId);
     }
   }, [open, initialFileId]);
 
@@ -116,9 +171,14 @@ export const FileIdModal: React.FC<FileIdModalProps> = ({
     }
   };
 
-  const handleRegister = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newName.trim()) return;
+  const registerPayload = async (params: {
+    fileId?: string;
+    fileName: string;
+    mimeType?: string;
+    mediaKind: TelegramMediaKind;
+    dcId: number;
+    fileSizeBytes: number;
+  }): Promise<FileAttachment | null> => {
     setRegistering(true);
     try {
       const token = await getIdToken();
@@ -128,21 +188,101 @@ export const FileIdModal: React.FC<FileIdModalProps> = ({
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
-        body: JSON.stringify({
-          fileName: newName.trim(),
-          mediaKind: newKind,
-          dcId: newDc,
-          fileSizeBytes: Number(newSize) || 0,
-        }),
+        body: JSON.stringify(params),
       });
-      if (res.ok) {
-        const attachment: FileAttachment = await res.json();
-        setCreatedAttachment(attachment);
-      }
+      if (!res.ok) return null;
+      const attachment: FileAttachment = await res.json();
+      setCreatedAttachment(attachment);
+      return attachment;
     } finally {
       setRegistering(false);
     }
   };
+
+  const handleRegister = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newName.trim()) return;
+    await registerPayload({
+      fileName: newName.trim(),
+      mimeType: newMime,
+      mediaKind: newKind,
+      dcId: newDc,
+      fileSizeBytes: Number(newSize) || 0,
+    });
+  };
+
+  const uploadBinaryFile = async (
+    file: File,
+    opts?: { fileId?: string; mediaKind?: TelegramMediaKind }
+  ): Promise<FileAttachment | null> => {
+    setRegistering(true);
+    setUploadError(null);
+    setUploadProgress(0);
+    try {
+      const token = await getIdToken();
+      const detectedKind = opts?.mediaKind ?? detectMediaKind(file.type || '', file.name);
+      const attachment = await uploadMediaWithProgress({
+        file,
+        mediaKind: detectedKind,
+        dcId: newDc,
+        fileId: opts?.fileId,
+        token,
+        onProgress: (pct) => setUploadProgress(pct),
+      });
+      setMediaNonce((n) => n + 1);
+      return attachment;
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Upload failed');
+      return null;
+    } finally {
+      setRegistering(false);
+      setUploadProgress(null);
+    }
+  };
+
+  const handleLocalFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const detectedKind = detectMediaKind(file.type || '', file.name);
+    const mime = file.type || 'application/octet-stream';
+    setNewName(file.name);
+    setNewMime(mime);
+    setNewKind(detectedKind);
+    setNewSize(String(file.size));
+    const uploaded = await uploadBinaryFile(file, { mediaKind: detectedKind });
+    if (uploaded) {
+      setCreatedAttachment(uploaded);
+    }
+  };
+
+  const buildMediaSrc = (fileId: string) =>
+    `/api/files/media/${encodeURIComponent(fileId)}?v=${mediaNonce}${
+      mediaTicket ? `&ticket=${encodeURIComponent(mediaTicket)}` : ''
+    }`;
+
+  const publishPublicly = async (params: {
+    fileId: string;
+    title: string;
+    mimeType?: string;
+    mediaKind?: TelegramMediaKind;
+    fileSizeBytes?: number;
+  }) => {
+    const token = await getIdToken();
+    const res = await fetch('/api/public/publish', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(params),
+    });
+    if (res.ok) {
+      setPublishedIds((prev) => ({ ...prev, [params.fileId]: true }));
+    }
+  };
+
+  const buildPublicWatchUrl = (fileId: string) =>
+    `${window.location.origin}/?watch=${encodeURIComponent(fileId)}`;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
@@ -269,7 +409,9 @@ export const FileIdModal: React.FC<FileIdModalProps> = ({
                 {decoded.fileUniqueId && (
                   <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-3">
                     <div className="min-w-0">
-                      <div className="text-[11px] text-slate-400">file_unique_id</div>
+                      <div className="text-[11px] text-slate-400">
+                        file_unique_id {decoded.mediaId ? `· media_id ${decoded.mediaId}` : ''}
+                      </div>
                       <code className="block truncate font-mono text-xs text-emerald-300">
                         {decoded.fileUniqueId}
                       </code>
@@ -288,6 +430,179 @@ export const FileIdModal: React.FC<FileIdModalProps> = ({
                     </button>
                   </div>
                 )}
+
+                {decoded.valid && (
+                  <div className="space-y-2 border-t border-white/10 pt-3">
+                    {probeState?.available && mediaTicket ? (
+                      <div className="overflow-hidden rounded-lg border border-white/10 bg-black">
+                        {decoded.mediaKind === 'video' ||
+                        probeState.mimeType?.startsWith('video/') ? (
+                          <video
+                            key={`${decoded.fileId}-${mediaNonce}`}
+                            controls
+                            playsInline
+                            preload="metadata"
+                            src={buildMediaSrc(decoded.fileId)}
+                            className="max-h-60 w-full bg-black"
+                          />
+                        ) : decoded.mediaKind === 'photo' ||
+                          probeState.mimeType?.startsWith('image/') ? (
+                          <img
+                            src={buildMediaSrc(decoded.fileId)}
+                            alt={decoded.fileUniqueId}
+                            className="max-h-60 w-full object-contain"
+                          />
+                        ) : decoded.mediaKind === 'audio' ||
+                          decoded.mediaKind === 'voice' ||
+                          probeState.mimeType?.startsWith('audio/') ? (
+                          <audio
+                            controls
+                            src={buildMediaSrc(decoded.fileId)}
+                            className="w-full p-2"
+                          />
+                        ) : (
+                          <div className="flex items-center justify-between px-3 py-2 text-xs text-slate-300">
+                            <span>Media bytes ready ({probeState.mimeType})</span>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="flex flex-col gap-2 rounded-lg border border-white/10 bg-[#070A0F] p-3 text-slate-400">
+                        <p>{t.videoUnavailableNote}</p>
+                        <label className="inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-lg border border-[#2AABEE]/40 bg-[#2AABEE]/10 px-3 py-1.5 text-xs font-medium text-[#7DD3FC] hover:bg-[#2AABEE]/20">
+                          <Video className="h-3.5 w-3.5" />
+                          <span>{t.uploadVideoBtn}</span>
+                          <input
+                            type="file"
+                            accept="video/*,image/*,audio/*"
+                            disabled={uploadProgress !== null}
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              if (!file) return;
+                              const bound = await uploadBinaryFile(file, {
+                                fileId: decoded.fileId,
+                                mediaKind:
+                                  decoded.mediaKind !== 'unknown'
+                                    ? decoded.mediaKind
+                                    : detectMediaKind(file.type || '', file.name),
+                              });
+                              if (bound) {
+                                void probeMediaAvailability(decoded.fileId);
+                              }
+                            }}
+                            className="hidden"
+                          />
+                        </label>
+                        {uploadProgress !== null && (
+                          <div className="space-y-1">
+                            <div className="flex justify-between font-mono text-[11px] text-[#7DD3FC]">
+                              <span>Uploading...</span>
+                              <span>{uploadProgress}%</span>
+                            </div>
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                              <div
+                                className="h-full bg-[#2AABEE] transition-all"
+                                style={{ width: `${uploadProgress}%` }}
+                              />
+                            </div>
+                          </div>
+                        )}
+                        {uploadError && (
+                          <p className="text-[11px] text-rose-400">{uploadError}</p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {decoded.valid && (
+                  <div className="flex flex-wrap items-center gap-2 border-t border-white/10 pt-3">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopy(decoded.fileId)}
+                      className="flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-1.5 text-xs text-slate-200 hover:bg-white/10"
+                    >
+                      {copiedId === decoded.fileId ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {copiedId === decoded.fileId ? t.copied : t.copyFileId}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void publishPublicly({
+                          fileId: decoded.fileId,
+                          title: `${decoded.mediaKind}_${decoded.fileUniqueId || 'channel'}`,
+                          mimeType: probeState?.mimeType,
+                          mediaKind:
+                            decoded.mediaKind !== 'unknown' ? decoded.mediaKind : 'video',
+                        })
+                      }
+                      className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs transition ${
+                        publishedIds[decoded.fileId]
+                          ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                          : 'border-white/10 text-slate-200 hover:bg-white/10'
+                      }`}
+                    >
+                      <Globe className="h-3.5 w-3.5" />
+                      <span>
+                        {publishedIds[decoded.fileId]
+                          ? t.publishedPublicBadge
+                          : t.publishPublicBtn}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopy(buildPublicWatchUrl(decoded.fileId))}
+                      className="flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-1.5 text-xs text-slate-200 hover:bg-white/10"
+                    >
+                      {copiedId === buildPublicWatchUrl(decoded.fileId) ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {copiedId === buildPublicWatchUrl(decoded.fileId)
+                          ? t.copied
+                          : t.copyPublicLinkBtn}
+                      </span>
+                    </button>
+                    {onSendFileToActiveChat && activeChatTitle && (
+                      <button
+                        type="button"
+                        disabled={registering}
+                        onClick={async () => {
+                          const att = await registerPayload({
+                            fileId: decoded.fileId,
+                            fileName: `${decoded.mediaKind}_${decoded.fileUniqueId || 'telegram'}.${
+                              decoded.mediaKind === 'video' ? 'mp4' : 'bin'
+                            }`,
+                            mimeType:
+                              decoded.mediaKind === 'video' ? 'video/mp4' : undefined,
+                            mediaKind:
+                              decoded.mediaKind !== 'unknown' ? decoded.mediaKind : 'document',
+                            dcId: decoded.dcId,
+                            fileSizeBytes: 0,
+                          });
+                          if (att) {
+                            await onSendFileToActiveChat(att);
+                            onClose();
+                          }
+                        }}
+                        className="flex items-center gap-1.5 rounded-lg bg-[#2AABEE] px-3 py-1.5 text-xs font-semibold text-[#061018] hover:bg-[#3CB7F5] disabled:opacity-50"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        <span>
+                          {t.sendToActiveChat} ({activeChatTitle})
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -295,6 +610,38 @@ export const FileIdModal: React.FC<FileIdModalProps> = ({
 
         {tab === 'register' && (
           <div className="mt-5 space-y-4">
+            <label className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-[#2AABEE]/45 bg-[#2AABEE]/5 px-4 py-3 text-center transition hover:bg-[#2AABEE]/10">
+              <span className="flex items-center gap-2 text-xs font-medium text-[#7DD3FC]">
+                <FileUp className="h-4 w-4" />
+                <span>Select a file from your device to generate Telegram file_id</span>
+              </span>
+              <span className="text-[11px] text-slate-400">{t.maxUploadNote}</span>
+              <input
+                type="file"
+                disabled={uploadProgress !== null}
+                onChange={(e) => void handleLocalFilePick(e)}
+                className="hidden"
+              />
+            </label>
+
+            {uploadProgress !== null && (
+              <div className="space-y-1 rounded-lg border border-white/10 bg-[#0A0D12] p-3">
+                <div className="flex justify-between font-mono text-[11px] text-[#7DD3FC]">
+                  <span>Uploading media...</span>
+                  <span>{uploadProgress}%</span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                  <div
+                    className="h-full bg-[#2AABEE] transition-all"
+                    style={{ width: `${uploadProgress}%` }}
+                  />
+                </div>
+              </div>
+            )}
+            {uploadError && (
+              <p className="text-xs text-rose-400">{uploadError}</p>
+            )}
+
             <form onSubmit={(e) => void handleRegister(e)} className="space-y-3">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
@@ -385,6 +732,18 @@ export const FileIdModal: React.FC<FileIdModalProps> = ({
                     {createdAttachment.fileId}
                   </code>
                 </div>
+                {mediaTicket &&
+                  (createdAttachment.mediaKind === 'video' ||
+                    createdAttachment.mimeType.startsWith('video/')) && (
+                    <video
+                      key={`${createdAttachment.fileId}-${mediaNonce}`}
+                      controls
+                      playsInline
+                      preload="metadata"
+                      src={buildMediaSrc(createdAttachment.fileId)}
+                      className="max-h-56 w-full rounded-lg border border-white/10 bg-black"
+                    />
+                  )}
                 <div className="flex flex-wrap gap-2 pt-1">
                   <button
                     type="button"
@@ -398,6 +757,46 @@ export const FileIdModal: React.FC<FileIdModalProps> = ({
                     )}
                     <span>
                       {copiedId === createdAttachment.fileId ? t.copied : t.copyFileId}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void publishPublicly({
+                        fileId: createdAttachment.fileId,
+                        title: createdAttachment.fileName,
+                        mimeType: createdAttachment.mimeType,
+                        mediaKind: createdAttachment.mediaKind,
+                        fileSizeBytes: createdAttachment.fileSizeBytes,
+                      })
+                    }
+                    className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs transition ${
+                      publishedIds[createdAttachment.fileId]
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                        : 'border-white/10 text-slate-200 hover:bg-white/10'
+                    }`}
+                  >
+                    <Globe className="h-3.5 w-3.5" />
+                    <span>
+                      {publishedIds[createdAttachment.fileId]
+                        ? t.publishedPublicBadge
+                        : t.publishPublicBtn}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy(buildPublicWatchUrl(createdAttachment.fileId))}
+                    className="flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-1.5 text-xs text-slate-200 hover:bg-white/10"
+                  >
+                    {copiedId === buildPublicWatchUrl(createdAttachment.fileId) ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-400" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {copiedId === buildPublicWatchUrl(createdAttachment.fileId)
+                        ? t.copied
+                        : t.copyPublicLinkBtn}
                     </span>
                   </button>
                   {onSendFileToActiveChat && activeChatTitle && (

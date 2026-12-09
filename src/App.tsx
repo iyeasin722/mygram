@@ -58,6 +58,7 @@ import { LoginView } from './components/LoginView';
 import { NewChatModal } from './components/NewChatModal';
 import { OpenSourceModal } from './components/OpenSourceModal';
 import { PasscodeModal } from './components/PasscodeModal';
+import { PublicWatchView } from './components/PublicWatchView';
 import { SettingsModal } from './components/SettingsModal';
 import { StoriesBar } from './components/StoriesBar';
 import { TelegramServerModal } from './components/TelegramServerModal';
@@ -68,6 +69,13 @@ export function App() {
   const [authReady, setAuthReady] = useState(false);
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [loginLanguage, setLoginLanguage] = useState<AppLanguage>('bn');
+  const initialWatchFileId = useMemo(() => {
+    const params = new URLSearchParams(window.location.search);
+    return (params.get('watch') || params.get('file_id') || '').trim() || undefined;
+  }, []);
+  const [publicWatchMode, setPublicWatchMode] = useState<boolean>(() =>
+    Boolean(new URLSearchParams(window.location.search).get('watch') || new URLSearchParams(window.location.search).get('file_id'))
+  );
 
   const [data, setData] = useState<BootstrapPayload | null>(null);
   const [loading, setLoading] = useState(false);
@@ -89,6 +97,7 @@ export function App() {
   const [forwardMsg, setForwardMsg] = useState<Message | null>(null);
   const [passcodePin, setPasscodePin] = useState<string | null>(null);
   const [passcodeModalMode, setPasscodeModalMode] = useState<'setup' | 'locked' | null>(null);
+  const [mediaTicket, setMediaTicket] = useState<string | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
   const [activeConnections, setActiveConnections] = useState(1);
   const [typingByChat, setTypingByChat] = useState<Record<string, Record<string, string>>>({});
@@ -154,8 +163,16 @@ export function App() {
   useEffect(() => {
     if (authReady && authUser) {
       void fetchBootstrap();
+      void authFetch('/api/files/media-ticket', { method: 'POST' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((res: { ticket?: string } | null) => {
+          if (res?.ticket) setMediaTicket(res.ticket);
+        })
+        .catch(() => {});
+    } else {
+      setMediaTicket(null);
     }
-  }, [authReady, authUser, fetchBootstrap]);
+  }, [authReady, authUser, fetchBootstrap, authFetch]);
 
   useEffect(() => {
     if (!authReady || !authUser) return;
@@ -678,6 +695,16 @@ export function App() {
   }
 
   if (!authUser) {
+    if (publicWatchMode) {
+      return (
+        <PublicWatchView
+          language={loginLanguage}
+          initialFileId={initialWatchFileId}
+          onChangeLanguage={setLoginLanguage}
+          onGoToLogin={() => setPublicWatchMode(false)}
+        />
+      );
+    }
     return (
       <LoginView
         language={loginLanguage}
@@ -685,6 +712,7 @@ export function App() {
         onSignInGoogle={async () => {
           await signInWithGoogle();
         }}
+        onOpenPublicWatch={() => setPublicWatchMode(true)}
       />
     );
   }
@@ -986,6 +1014,8 @@ export function App() {
             onToggleFollow={() => handleToggleFollow(activeChat)}
             onTypingChange={(isTyping) => handleTypingChange(activeChat.id, isTyping)}
             onOpenWallet={() => setWalletOpen(true)}
+            mediaTicket={mediaTicket}
+            getIdToken={getIdToken}
             onInspectFileId={(fileId) => {
               setInspectedFileId(fileId);
               setFileIdOpen(true);
@@ -1243,6 +1273,7 @@ export function App() {
         initialFileId={inspectedFileId}
         chatFiles={chatFiles}
         activeChatTitle={activeChat?.title}
+        mediaTicket={mediaTicket}
         getIdToken={getIdToken}
         onSendFileToActiveChat={
           activeChat

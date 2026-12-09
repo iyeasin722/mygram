@@ -198,6 +198,45 @@ export const TelegramServerModal: React.FC<TelegramServerModalProps> = ({
               </div>
             </div>
 
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#0A0D12] p-3.5">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-white">{t.publicBridgeLabel}</div>
+                <p className="mt-0.5 text-[11px] text-slate-400">{t.publicBridgeDesc}</p>
+              </div>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={async () => {
+                  setErrorMsg(null);
+                  setBusy(true);
+                  try {
+                    const token = await getIdToken();
+                    if (!token) return;
+                    const res = await fetch('/api/telegram/public-bridge', {
+                      method: 'POST',
+                      headers: {
+                        'Content-Type': 'application/json',
+                        Authorization: `Bearer ${token}`,
+                      },
+                      body: JSON.stringify({ enabled: !status.publicBridgeActive }),
+                    });
+                    if (res.ok) {
+                      onStatusChange((await res.json()) as TelegramServerStatus);
+                    }
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  status.publicBridgeActive
+                    ? 'bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'
+                    : 'border border-white/15 bg-white/[0.04] text-slate-200 hover:bg-white/10'
+                }`}
+              >
+                {status.publicBridgeActive ? t.on : t.off}
+              </button>
+            </div>
+
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"

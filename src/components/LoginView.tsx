@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Globe, Lock, LogIn, Radio, Server, ShieldCheck } from 'lucide-react';
+import { Globe, Lock, LogIn, Play, Radio, Server, ShieldCheck } from 'lucide-react';
 import { COPY } from '../i18n';
 import type { AppLanguage, TelegramServerStatus } from '../types';
 
@@ -7,12 +7,14 @@ interface LoginViewProps {
   language: AppLanguage;
   onChangeLanguage: (lang: AppLanguage) => void;
   onSignInGoogle: () => Promise<void>;
+  onOpenPublicWatch: () => void;
 }
 
 export const LoginView: React.FC<LoginViewProps> = ({
   language,
   onChangeLanguage,
   onSignInGoogle,
+  onOpenPublicWatch,
 }) => {
   const t = COPY[language];
   const [signingIn, setSigningIn] = useState(false);
@@ -113,6 +115,15 @@ export const LoginView: React.FC<LoginViewProps> = ({
         >
           <LogIn className="h-4 w-4" />
           <span>{signingIn ? t.signingIn : t.signInGoogleBtn}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenPublicWatch}
+          className="mt-2.5 flex w-full items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/[0.04] px-4 py-2.5 text-xs font-medium text-slate-200 transition hover:bg-white/10"
+        >
+          <Play className="h-3.5 w-3.5 text-[#2AABEE]" />
+          <span>{t.watchPublicVideosBtn}</span>
         </button>
 
         <div className="mt-5 grid grid-cols-3 gap-2 border-t border-white/10 pt-4 text-[11px] text-slate-400">

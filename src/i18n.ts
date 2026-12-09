@@ -83,6 +83,20 @@ export interface Translations {
   passcodeLockTitle: string;
   setPasscodePrompt: string;
   unlockPrompt: string;
+  showVideoBtn: string;
+  hideVideoBtn: string;
+  uploadVideoBtn: string;
+  videoUnavailableNote: string;
+  maxUploadNote: string;
+  watchPublicVideosBtn: string;
+  publicTheaterTitle: string;
+  publicTheaterSubtitle: string;
+  publishPublicBtn: string;
+  publishedPublicBadge: string;
+  copyPublicLinkBtn: string;
+  publicBridgeLabel: string;
+  publicBridgeDesc: string;
+  backToLoginBtn: string;
 }
 
 export const COPY: Record<AppLanguage, Translations> = {
@@ -179,6 +193,21 @@ export const COPY: Record<AppLanguage, Translations> = {
     passcodeLockTitle: 'Passcode Lock',
     setPasscodePrompt: 'Set a 4-digit passcode to lock mygram',
     unlockPrompt: 'Enter your 4-digit passcode to unlock mygram',
+    showVideoBtn: 'Show Video',
+    hideVideoBtn: 'Hide Video',
+    uploadVideoBtn: 'Upload / Link Video (Max 2 GB)',
+    videoUnavailableNote:
+      'No video stream cached for this file_id yet. Upload a video file (up to 2 GB) or connect Telegram Server.',
+    maxUploadNote: 'Supports large video/media files up to 2 GB via streaming',
+    watchPublicVideosBtn: 'Watch Channel Videos (No Login)',
+    publicTheaterTitle: 'Public Telegram Channel Theater',
+    publicTheaterSubtitle: 'Watch channel videos via file_id without logging in',
+    publishPublicBtn: 'Publish Publicly (No Login)',
+    publishedPublicBadge: 'Public (No Login)',
+    copyPublicLinkBtn: 'Copy Public Watch Link',
+    publicBridgeLabel: 'Public Website Stream Bridge',
+    publicBridgeDesc: 'Allow website visitors to stream your connected channel file_ids without logging in',
+    backToLoginBtn: 'Sign in to mygram',
   },
   bn: {
     appName: 'mygram',
@@ -273,5 +302,20 @@ export const COPY: Record<AppLanguage, Translations> = {
     passcodeLockTitle: 'পাসকোড লক',
     setPasscodePrompt: 'mygram লক করতে ৪-সংখ্যার পাসকোড দিন',
     unlockPrompt: 'আনলক করতে আপনার ৪-সংখ্যার পাসকোড দিন',
+    showVideoBtn: 'ভিডিও দেখুন',
+    hideVideoBtn: 'ভিডিও লুকান',
+    uploadVideoBtn: 'ভিডিও আপলোড / যুক্ত করুন (সর্বোচ্চ ২ GB)',
+    videoUnavailableNote:
+      'এই file_id-এর সাথে এখনো কোনো ভিডিও যুক্ত নেই। সর্বোচ্চ ২ GB পর্যন্ত ভিডিও আপলোড করুন অথবা Telegram সার্ভার সংযুক্ত করুন।',
+    maxUploadNote: 'স্ট্রিমিংয়ের মাধ্যমে ২ GB পর্যন্ত বড় ভিডিও ও মিডিয়া সাপোর্টেড',
+    watchPublicVideosBtn: 'লগইন ছাড়াই চ্যানেল ভিডিও দেখুন',
+    publicTheaterTitle: 'পাবলিক টেলিগ্রাম ভিডিও প্লেয়ার',
+    publicTheaterSubtitle: 'লগইন ছাড়াই file_id দিয়ে সরাসরি চ্যানেলের ভিডিও দেখুন',
+    publishPublicBtn: 'পাবলিক করুন (লগইন ছাড়া দেখা যাবে)',
+    publishedPublicBadge: 'পাবলিক (লগইন ছাড়া)',
+    copyPublicLinkBtn: 'পাবলিক ওয়াচ লিংক কপি করুন',
+    publicBridgeLabel: 'ওয়েবসাইট পাবলিক স্ট্রিম ব্রিজ',
+    publicBridgeDesc: 'ভিজিটরদের লগইন ছাড়াই আপনার সংযুক্ত চ্যানেলের file_id ভিডিও দেখার অনুমতি দিন',
+    backToLoginBtn: 'mygram-এ লগইন করুন',
   },
 };

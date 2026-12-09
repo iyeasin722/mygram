@@ -38,6 +38,15 @@ export interface FileAttachment {
   dcId: number;
 }
 
+export interface PublicVideoItem {
+  fileId: string;
+  title: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  mediaKind: TelegramMediaKind;
+  publishedAt: string;
+}
+
 export interface DecodedFileIdInfo {
   valid: boolean;
   fileId: string;
@@ -48,6 +57,8 @@ export interface DecodedFileIdInfo {
   subVersion: number;
   fileUniqueId: string;
   byteLength: number;
+  hasFileReference?: boolean;
+  mediaId?: string;
   note: string;
 }
 
@@ -251,6 +262,8 @@ export interface TelegramServerStatus {
   account?: TelegramAccountInfo;
   qrDataUrl?: string;
   passwordHint?: string;
+  publicBridgeActive?: boolean;
+  botStreamingReady?: boolean;
 }
 
 export interface BootstrapPayload {
