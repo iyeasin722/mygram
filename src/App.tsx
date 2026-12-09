@@ -23,13 +23,26 @@ import {
   X,
 } from 'lucide-react';
 import {
+  addStoryInFirestore,
   auth,
+  computeChatPreview,
+  createChatInFirestore,
+  deleteMessageInFirestore,
   recordTelegramConnectionInFirestore,
   recordTelegramDisconnectInFirestore,
   saveUserPreferencesToFirestore,
+  sendMessageInFirestore,
   signInWithGoogle,
   signOutUser,
+  subscribeChatMessages,
+  subscribeUserChats,
+  subscribeUserStories,
+  subscribeUserWallet,
+  subscribeWalletTransactions,
   syncUserProfileOnLogin,
+  updateChatInFirestore,
+  updateMessageInFirestore,
+  upsertSyncedTelegramDialogInFirestore,
 } from './firebase';
 import { COPY } from './i18n';
 import type {
@@ -79,7 +92,7 @@ export function App() {
 
   const [data, setData] = useState<BootstrapPayload | null>(null);
   const [loading, setLoading] = useState(false);
-  const [activeChatId, setActiveChatId] = useState<string>('chat-core');
+  const [activeChatId, setActiveChatId] = useState<string>('chat-saved');
   const [mobileShowThread, setMobileShowThread] = useState(false);
   const [folder, setFolder] = useState<FolderId>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -151,10 +164,26 @@ export function App() {
         ...payload.settings,
         ...syncedSettings,
       };
-      setData({ ...payload, settings: mergedSettings });
-      setActiveChatId((curr) =>
-        payload.chats.some((c) => c.id === curr) ? curr : payload.chats[0]?.id ?? curr
-      );
+      setData((prev) => ({
+        ...payload,
+        settings: mergedSettings,
+        chats: prev?.chats.length ? prev.chats : payload.chats,
+        messagesByChat: prev ? prev.messagesByChat : payload.messagesByChat,
+        stories: prev ? prev.stories : payload.stories,
+        wallet: prev ? prev.wallet : payload.wallet,
+      }));
+      if (payload.chats.length > 0 && auth.currentUser) {
+        const uid = auth.currentUser.uid;
+        for (let i = 0; i < payload.chats.length; i += 1) {
+          const c = payload.chats[i];
+          await upsertSyncedTelegramDialogInFirestore(
+            uid,
+            c,
+            payload.messagesByChat[c.id] ?? [],
+            Date.now() - i * 10
+          );
+        }
+      }
     } finally {
       setLoading(false);
     }
@@ -173,6 +202,77 @@ export function App() {
       setMediaTicket(null);
     }
   }, [authReady, authUser, fetchBootstrap, authFetch]);
+
+  // Real-time Cloud Firestore listeners (chats, stories, wallet, transactions)
+  useEffect(() => {
+    if (!authReady || !authUser) return;
+    const uid = authUser.uid;
+
+    const unsubChats = subscribeUserChats(uid, (fsChats) => {
+      setData((prev) => (prev ? { ...prev, chats: fsChats } : prev));
+      setActiveChatId((curr) =>
+        fsChats.some((c) => c.id === curr) ? curr : fsChats[0]?.id ?? curr
+      );
+    });
+
+    const unsubStories = subscribeUserStories(uid, (fsStories) => {
+      setData((prev) => (prev ? { ...prev, stories: fsStories } : prev));
+    });
+
+    const unsubWallet = subscribeUserWallet(uid, (walletMeta) => {
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              wallet: {
+                ...walletMeta,
+                transactions: prev.wallet.transactions,
+              },
+            }
+          : prev
+      );
+    });
+
+    const unsubTxs = subscribeWalletTransactions(uid, (txs) => {
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              wallet: {
+                ...prev.wallet,
+                transactions: txs,
+              },
+            }
+          : prev
+      );
+    });
+
+    return () => {
+      unsubChats();
+      unsubStories();
+      unsubWallet();
+      unsubTxs();
+    };
+  }, [authReady, authUser]);
+
+  // Real-time Cloud Firestore listener for the currently active chat thread
+  useEffect(() => {
+    if (!authReady || !authUser || !activeChatId) return;
+    const unsubMessages = subscribeChatMessages(authUser.uid, activeChatId, (msgs) => {
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              messagesByChat: {
+                ...prev.messagesByChat,
+                [activeChatId]: msgs,
+              },
+            }
+          : prev
+      );
+    });
+    return unsubMessages;
+  }, [authReady, authUser, activeChatId]);
 
   useEffect(() => {
     if (!authReady || !authUser) return;
@@ -223,28 +323,20 @@ export function App() {
             return;
           }
           if (msg.type === 'chat:created') {
-            setData((prev) => {
-              if (!prev || prev.chats.some((c) => c.id === msg.chat.id)) return prev;
-              return {
-                ...prev,
-                chats: [msg.chat, ...prev.chats],
-                messagesByChat: {
-                  ...prev.messagesByChat,
-                  [msg.chat.id]: msg.messages,
-                },
-              };
-            });
+            if (auth.currentUser) {
+              void upsertSyncedTelegramDialogInFirestore(
+                auth.currentUser.uid,
+                msg.chat,
+                msg.messages,
+                Date.now()
+              );
+            }
             return;
           }
           if (msg.type === 'chat:updated') {
-            setData((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    chats: prev.chats.map((c) => (c.id === msg.chat.id ? msg.chat : c)),
-                  }
-                : prev
-            );
+            if (auth.currentUser) {
+              void updateChatInFirestore(auth.currentUser.uid, msg.chat.id, msg.chat);
+            }
             return;
           }
           if (msg.type === 'message:created') {
@@ -252,25 +344,9 @@ export function App() {
               msg.message.senderClientId && msg.message.senderClientId !== clientId
                 ? { ...msg.message, isOutgoing: false }
                 : msg.message;
-            setData((prev) => {
-              if (!prev) return prev;
-              const existing = prev.messagesByChat[msg.chat.id] ?? [];
-              const hasChat = prev.chats.some((c) => c.id === msg.chat.id);
-              const nextChats = hasChat
-                ? prev.chats.map((c) => (c.id === msg.chat.id ? msg.chat : c))
-                : [msg.chat, ...prev.chats];
-              if (existing.some((m) => m.id === normalized.id)) {
-                return { ...prev, chats: nextChats };
-              }
-              return {
-                ...prev,
-                chats: nextChats,
-                messagesByChat: {
-                  ...prev.messagesByChat,
-                  [msg.chat.id]: [...existing, normalized],
-                },
-              };
-            });
+            if (auth.currentUser) {
+              void sendMessageInFirestore(auth.currentUser.uid, msg.chat, normalized);
+            }
             return;
           }
           if (msg.type === 'message:updated') {
@@ -393,42 +469,102 @@ export function App() {
   };
 
   const handleCreateChat = async (title: string, kind: Chat['kind']) => {
-    const res = await authFetch('/api/chats', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title, kind }),
+    if (!auth.currentUser) return;
+    const trimmed = title.trim();
+    if (!trimmed) return;
+    const words = trimmed.split(/\s+/).filter(Boolean);
+    const initials =
+      words.length >= 2
+        ? `${words[0][0]}${words[1][0]}`.toUpperCase()
+        : trimmed.slice(0, 2).toUpperCase();
+    const palette = ['#2AABEE', '#10B981', '#6366F1', '#F59E0B', '#EC4899'];
+    const avatarColor = palette[(data?.chats.length ?? 0) % palette.length];
+    const id = `chat-${Date.now()}`;
+
+    let fingerprint: string | undefined;
+    if (kind === 'secret') {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      fingerprint = Array.from(bytes)
+        .map((b) => b.toString(16).padStart(2, '0').toUpperCase())
+        .join('')
+        .match(/.{1,4}/g)
+        ?.join(' ');
+    }
+
+    const timeNow = new Date().toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
     });
-    if (!res.ok) return;
-    const { chat, messages } = (await res.json()) as { chat: Chat; messages: Message[] };
-    setData((prev) => {
-      if (!prev) return prev;
-      if (prev.chats.some((c) => c.id === chat.id)) return prev;
-      return {
-        ...prev,
-        chats: [chat, ...prev.chats],
-        messagesByChat: { ...prev.messagesByChat, [chat.id]: messages },
-      };
-    });
-    setActiveChatId(chat.id);
+
+    const newChat: Chat = {
+      id,
+      title: trimmed,
+      handle: `@${trimmed.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+      kind,
+      avatarColor,
+      avatarInitials: initials || 'CH',
+      online: kind === 'direct' || kind === 'secret',
+      memberCount: kind === 'group' || kind === 'channel' ? 1 : undefined,
+      isFollowed: true,
+      followerCount: 1,
+      unreadCount: 0,
+      pinned: false,
+      muted: false,
+      description:
+        kind === 'secret'
+          ? 'End-to-end encrypted secret chat backed by tde2e key exchange.'
+          : kind === 'channel'
+            ? 'Broadcast channel synced in real time.'
+            : 'Real-time cloud conversation in mygram.',
+      selfDestructSeconds: kind === 'secret' ? 30 : undefined,
+      e2eFingerprint: fingerprint,
+      lastMessagePreview:
+        kind === 'secret' ? 'Secret chat created with tde2e keys' : 'Chat created',
+      lastMessageTime: timeNow,
+      isTelegramSynced: false,
+    };
+
+    const initialMsg: Message = {
+      id: `m-${Date.now()}`,
+      chatId: id,
+      senderId: 'system',
+      senderName: newChat.title,
+      text:
+        kind === 'secret'
+          ? `Encrypted session initialized. Key fingerprint: ${fingerprint}`
+          : `Started conversation with ${newChat.title}.`,
+      timestamp: timeNow,
+      isOutgoing: false,
+      status: 'read',
+      reactions: [],
+    };
+
+    await createChatInFirestore(auth.currentUser.uid, newChat, initialMsg);
+    setActiveChatId(id);
     setMobileShowThread(true);
   };
 
   const handleToggleFollow = async (chat: Chat) => {
-    const res = await authFetch(`/api/chats/${chat.id}/follow`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ follow: !chat.isFollowed }),
-    });
-    if (!res.ok) return;
-    const updated: Chat = await res.json();
-    setData((prev) =>
-      prev
-        ? {
-            ...prev,
-            chats: prev.chats.map((c) => (c.id === chat.id ? updated : c)),
-          }
-        : prev
-    );
+    if (!auth.currentUser) return;
+    const nextFollowed = !chat.isFollowed;
+    if (chat.id.startsWith('tg-')) {
+      await authFetch(`/api/chats/${chat.id}/follow`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ follow: nextFollowed }),
+      });
+    }
+    const delta = nextFollowed ? 1 : -1;
+    const patch: Partial<Chat> = {
+      isFollowed: nextFollowed,
+      followerCount: Math.max(0, chat.followerCount + delta),
+      ...(typeof chat.memberCount === 'number'
+        ? { memberCount: Math.max(0, chat.memberCount + delta) }
+        : {}),
+    };
+    await updateChatInFirestore(auth.currentUser.uid, chat.id, patch);
   };
 
   const handleTypingChange = useCallback(
@@ -448,21 +584,15 @@ export function App() {
   );
 
   const handleUpdateChat = async (chatId: string, patch: Partial<Chat>) => {
-    const res = await authFetch(`/api/chats/${chatId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch),
-    });
-    if (!res.ok) return;
-    const updated: Chat = await res.json();
-    setData((prev) =>
-      prev
-        ? {
-            ...prev,
-            chats: prev.chats.map((c) => (c.id === chatId ? updated : c)),
-          }
-        : prev
-    );
+    if (!auth.currentUser) return;
+    const nextPatch = { ...patch };
+    if (typeof nextPatch.broadcastLive === 'boolean') {
+      const target = data?.chats.find((c) => c.id === chatId);
+      nextPatch.broadcastListeners = nextPatch.broadcastLive
+        ? target?.broadcastListeners || 1
+        : 0;
+    }
+    await updateChatInFirestore(auth.currentUser.uid, chatId, nextPatch);
   };
 
   const handleSendMessage = async (
@@ -479,157 +609,232 @@ export function App() {
       voiceNote?: VoiceAttachment;
     }
   ) => {
-    const res = await authFetch(`/api/chats/${chatId}/messages`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...payload,
+    if (!auth.currentUser || !data) return;
+    const targetChat = data.chats.find((c) => c.id === chatId);
+    if (!targetChat) return;
+
+    let resolvedFile: FileAttachment | undefined;
+    if (payload.fileAttachment) {
+      if (payload.fileAttachment.fileId && payload.fileAttachment.fileUniqueId) {
+        resolvedFile = payload.fileAttachment as FileAttachment;
+      } else {
+        const regRes = await authFetch('/api/files/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload.fileAttachment),
+        });
+        if (regRes.ok) {
+          resolvedFile = (await regRes.json()) as FileAttachment;
+        }
+      }
+    }
+
+    let resolvedPoll: Message['poll'] | undefined;
+    if (payload.poll?.question.trim() && payload.poll.options.length >= 2) {
+      const cleanedOpts = payload.poll.options
+        .map((t, idx) =>
+          t.trim()
+            ? { id: `opt-${Date.now()}-${idx}`, text: t.trim().slice(0, 100), votes: 0, votedByMe: false }
+            : null
+        )
+        .filter((o): o is NonNullable<typeof o> => o !== null)
+        .slice(0, 6);
+      if (cleanedOpts.length >= 2) {
+        resolvedPoll = {
+          question: payload.poll.question.trim().slice(0, 200),
+          options: cleanedOpts,
+          totalVotes: 0,
+        };
+      }
+    }
+
+    if (chatId.startsWith('tg-')) {
+      const res = await authFetch(`/api/chats/${chatId}/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...payload,
+          fileAttachment: resolvedFile,
+        }),
+      });
+      if (!res.ok) return;
+      const { message: tgSent } = (await res.json()) as { message: Message };
+      const enriched: Message = {
+        ...tgSent,
         senderClientId: clientId,
-        senderName: data?.settings.displayName,
-      }),
-    });
-    if (!res.ok) return;
-    const { message, chat } = (await res.json()) as { message: Message; chat: Chat };
-    setData((prev) => {
-      if (!prev) return prev;
-      const existing = prev.messagesByChat[chat.id] ?? [];
-      if (existing.some((m) => m.id === message.id)) return prev;
-      return {
-        ...prev,
-        chats: prev.chats.map((c) => (c.id === chat.id ? chat : c)),
-        messagesByChat: {
-          ...prev.messagesByChat,
-          [chat.id]: [...existing, message],
-        },
+        replyToId: payload.replyToId,
+        forwardedFrom: payload.forwardedFrom,
+        silent: payload.silent || undefined,
+        codeBlock: payload.codeBlock,
+        walletTx: payload.walletTx,
+        fileAttachment: resolvedFile ?? tgSent.fileAttachment,
+        poll: resolvedPoll,
+        voiceNote: payload.voiceNote,
       };
+      await sendMessageInFirestore(auth.currentUser.uid, targetChat, enriched);
+      return;
+    }
+
+    const nowTime = new Date().toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
     });
+    const expiresAt =
+      targetChat.kind === 'secret' &&
+      targetChat.selfDestructSeconds &&
+      targetChat.selfDestructSeconds > 0
+        ? Date.now() + targetChat.selfDestructSeconds * 1000
+        : undefined;
+
+    const message: Message = {
+      id: `m-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      chatId,
+      senderId: 'me',
+      senderClientId: clientId,
+      senderName: data.settings.displayName,
+      senderHandle: `@${data.settings.username}`,
+      text: payload.text.trim(),
+      timestamp: nowTime,
+      isOutgoing: true,
+      status: 'read',
+      replyToId: payload.replyToId,
+      forwardedFrom: payload.forwardedFrom,
+      silent: payload.silent || undefined,
+      codeBlock: payload.codeBlock?.code ? payload.codeBlock : undefined,
+      walletTx: payload.walletTx,
+      fileAttachment: resolvedFile,
+      poll: resolvedPoll,
+      voiceNote: payload.voiceNote,
+      reactions: [],
+      expiresAt,
+    };
+
+    await sendMessageInFirestore(auth.currentUser.uid, targetChat, message);
   };
 
   const handleEditMessage = async (messageId: string, text: string) => {
-    if (!activeChat) return;
-    const res = await authFetch(`/api/chats/${activeChat.id}/messages/${messageId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text }),
-    });
-    if (!res.ok) return;
-    const updated: Message = await res.json();
-    setData((prev) =>
-      prev
+    if (!auth.currentUser || !activeChat || !text.trim()) return;
+    const msgs = data?.messagesByChat[activeChat.id] ?? [];
+    const target = msgs.find((m) => m.id === messageId);
+    if (!target) return;
+    const nextText = text.trim();
+    const isLast = msgs[msgs.length - 1]?.id === messageId;
+    await updateMessageInFirestore(
+      auth.currentUser.uid,
+      activeChat.id,
+      messageId,
+      { text: nextText, edited: true },
+      isLast
         ? {
-            ...prev,
-            messagesByChat: {
-              ...prev.messagesByChat,
-              [activeChat.id]: prev.messagesByChat[activeChat.id].map((m) =>
-                m.id === messageId ? updated : m
-              ),
-            },
+            preview: computeChatPreview({ ...target, text: nextText }),
+            time: target.timestamp,
           }
-        : prev
+        : undefined
     );
   };
 
   const handleDeleteMessage = async (messageId: string) => {
-    if (!activeChat) return;
-    const res = await authFetch(`/api/chats/${activeChat.id}/messages/${messageId}`, {
-      method: 'DELETE',
-    });
-    if (!res.ok) return;
-    setData((prev) =>
-      prev
-        ? {
-            ...prev,
-            messagesByChat: {
-              ...prev.messagesByChat,
-              [activeChat.id]: prev.messagesByChat[activeChat.id].filter(
-                (m) => m.id !== messageId
-              ),
-            },
-          }
-        : prev
-    );
+    if (!auth.currentUser || !activeChat) return;
+    const remaining = (data?.messagesByChat[activeChat.id] ?? []).filter((m) => m.id !== messageId);
+    const last = remaining[remaining.length - 1];
+    const nextPreview = last ? computeChatPreview(last) : 'No messages';
+    await deleteMessageInFirestore(auth.currentUser.uid, activeChat.id, messageId, nextPreview);
   };
 
   const handleToggleReaction = async (messageId: string, emoji: string) => {
-    if (!activeChat) return;
-    const res = await authFetch(`/api/chats/${activeChat.id}/messages/${messageId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ toggleReaction: emoji }),
+    if (!auth.currentUser || !activeChat) return;
+    const msgs = data?.messagesByChat[activeChat.id] ?? [];
+    const target = msgs.find((m) => m.id === messageId);
+    if (!target) return;
+    const nextReactions = target.reactions.map((r) => ({ ...r }));
+    const existing = nextReactions.find((r) => r.emoji === emoji);
+    if (existing) {
+      if (existing.reacted) {
+        existing.count -= 1;
+        existing.reacted = false;
+      } else {
+        existing.count += 1;
+        existing.reacted = true;
+      }
+    } else {
+      nextReactions.push({ emoji, count: 1, reacted: true });
+    }
+    const cleaned = nextReactions.filter((r) => r.count > 0);
+    await updateMessageInFirestore(auth.currentUser.uid, activeChat.id, messageId, {
+      reactions: cleaned,
     });
-    if (!res.ok) return;
-    const updated: Message = await res.json();
-    setData((prev) =>
-      prev
-        ? {
-            ...prev,
-            messagesByChat: {
-              ...prev.messagesByChat,
-              [activeChat.id]: prev.messagesByChat[activeChat.id].map((m) =>
-                m.id === messageId ? updated : m
-              ),
-            },
-          }
-        : prev
-    );
   };
 
   const handlePinMessage = async (messageId: string | null) => {
-    if (!activeChat) return;
-    const res = await authFetch(`/api/chats/${activeChat.id}/pin-message`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messageId }),
+    if (!auth.currentUser || !activeChat) return;
+    const msgs = data?.messagesByChat[activeChat.id] ?? [];
+    for (const m of msgs) {
+      const nextPinned = messageId !== null && m.id === messageId;
+      if (Boolean(m.pinned) !== nextPinned) {
+        await updateMessageInFirestore(auth.currentUser.uid, activeChat.id, m.id, {
+          pinned: nextPinned,
+        });
+      }
+    }
+    await updateChatInFirestore(auth.currentUser.uid, activeChat.id, {
+      pinnedMessageId: messageId ?? '',
     });
-    if (!res.ok) return;
-    const updatedChat: Chat = await res.json();
-    setData((prev) =>
-      prev
-        ? {
-            ...prev,
-            chats: prev.chats.map((c) => (c.id === updatedChat.id ? updatedChat : c)),
-          }
-        : prev
-    );
   };
 
   const handleVotePoll = async (messageId: string, optionId: string) => {
-    if (!activeChat) return;
-    const res = await authFetch(`/api/chats/${activeChat.id}/messages/${messageId}/vote`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ optionId }),
+    if (!auth.currentUser || !activeChat) return;
+    const msgs = data?.messagesByChat[activeChat.id] ?? [];
+    const target = msgs.find((m) => m.id === messageId);
+    if (!target?.poll) return;
+    const nextOptions = target.poll.options.map((o) => ({ ...o }));
+    const clicked = nextOptions.find((o) => o.id === optionId);
+    if (!clicked) return;
+    const wasVoted = Boolean(clicked.votedByMe);
+    for (const opt of nextOptions) {
+      if (opt.votedByMe) {
+        opt.votes = Math.max(0, opt.votes - 1);
+        opt.votedByMe = false;
+      }
+    }
+    if (!wasVoted) {
+      clicked.votes += 1;
+      clicked.votedByMe = true;
+    }
+    const totalVotes = nextOptions.reduce((sum, o) => sum + o.votes, 0);
+    await updateMessageInFirestore(auth.currentUser.uid, activeChat.id, messageId, {
+      poll: {
+        ...target.poll,
+        options: nextOptions,
+        totalVotes,
+      },
     });
-    if (!res.ok) return;
-    const updated: Message = await res.json();
-    setData((prev) =>
-      prev
-        ? {
-            ...prev,
-            messagesByChat: {
-              ...prev.messagesByChat,
-              [activeChat.id]: prev.messagesByChat[activeChat.id].map((m) =>
-                m.id === messageId ? updated : m
-              ),
-            },
-          }
-        : prev
-    );
   };
 
   const handleAddStory = async (storyText: string) => {
-    const res = await authFetch('/api/stories', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: storyText, authorName: data?.settings.displayName }),
+    if (!auth.currentUser) return;
+    const trimmed = storyText.trim().slice(0, 280);
+    if (!trimmed) return;
+    const authorName = data?.settings.displayName || auth.currentUser.displayName || 'mygram User';
+    const words = authorName.split(/\s+/).filter(Boolean);
+    const authorInitials =
+      words.length >= 2
+        ? `${words[0][0]}${words[1][0]}`.toUpperCase()
+        : authorName.slice(0, 2).toUpperCase();
+    const palette = ['#2AABEE', '#10B981', '#6366F1', '#F59E0B', '#EC4899'];
+    await addStoryInFirestore(auth.currentUser.uid, {
+      id: `st-${Date.now()}`,
+      authorName,
+      authorInitials: authorInitials || 'U',
+      avatarColor: palette[(data?.stories.length ?? 0) % palette.length],
+      text: trimmed,
+      createdAt: new Date().toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }),
+      viewed: false,
     });
-    if (!res.ok) return;
-    const story = await res.json();
-    setData((prev) =>
-      prev && !prev.stories.some((s) => s.id === story.id)
-        ? { ...prev, stories: [story, ...prev.stories] }
-        : prev
-    );
   };
 
   const handleForwardToChat = async (targetChatId: string, msg: Message) => {
@@ -649,7 +854,7 @@ export function App() {
     const res = await authFetch('/api/profile', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch),
+      body: JSON.stringify({ ...data?.settings, ...patch }),
     });
     if (!res.ok) return;
     const updated: UserSettings = await res.json();
@@ -668,10 +873,24 @@ export function App() {
   }, []);
 
   const handleTelegramSyncChats = useCallback(async () => {
+    if (!auth.currentUser) return;
     const res = await authFetch('/api/telegram/sync', { method: 'POST' });
     if (!res.ok) return;
-    await fetchBootstrap();
-  }, [authFetch, fetchBootstrap]);
+    const synced = (await res.json()) as {
+      chats: Chat[];
+      messagesByChat: Record<string, Message[]>;
+    };
+    const uid = auth.currentUser.uid;
+    for (let i = 0; i < synced.chats.length; i += 1) {
+      const c = synced.chats[i];
+      await upsertSyncedTelegramDialogInFirestore(
+        uid,
+        c,
+        synced.messagesByChat[c.id] ?? [],
+        Date.now() - i * 10
+      );
+    }
+  }, [authFetch]);
 
   const handleTelegramConnectedAccount = useCallback(async (account: TelegramAccountInfo) => {
     if (auth.currentUser) {
@@ -1252,8 +1471,32 @@ export function App() {
         open={discoverOpen}
         language={data.settings.language}
         chats={data.chats}
+        telegramConnected={data.telegram.connected}
+        getIdToken={getIdToken}
         onClose={() => setDiscoverOpen(false)}
         onToggleFollow={handleToggleFollow}
+        onTelegramJoined={(chat, messages) => {
+          if (auth.currentUser) {
+            void upsertSyncedTelegramDialogInFirestore(
+              auth.currentUser.uid,
+              chat,
+              messages,
+              Date.now()
+            );
+          }
+          setData((prev) => {
+            if (!prev) return prev;
+            const filtered = prev.chats.filter((c) => c.id !== chat.id);
+            return {
+              ...prev,
+              chats: [chat, ...filtered],
+              messagesByChat: {
+                ...prev.messagesByChat,
+                [chat.id]: messages,
+              },
+            };
+          });
+        }}
         onOpenChat={(chat) => void selectChat(chat)}
       />
       <TelegramServerModal

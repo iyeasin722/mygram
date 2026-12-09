@@ -10,6 +10,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidFileId(id) {
+      return id is string && id.size() >= 8 && id.size() <= 512 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -135,6 +139,328 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidUserChat(data) {
+      return data.keys().hasAll([
+          'uid',
+          'id',
+          'title',
+          'kind',
+          'avatarColor',
+          'avatarInitials',
+          'isFollowed',
+          'followerCount',
+          'unreadCount',
+          'pinned',
+          'muted',
+          'description',
+          'lastMessagePreview',
+          'lastMessageTime',
+          'isTelegramSynced',
+          'orderMs',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'id',
+          'title',
+          'handle',
+          'kind',
+          'avatarColor',
+          'avatarInitials',
+          'online',
+          'lastSeen',
+          'memberCount',
+          'isFollowed',
+          'followerCount',
+          'unreadCount',
+          'pinned',
+          'muted',
+          'verified',
+          'description',
+          'selfDestructSeconds',
+          'e2eFingerprint',
+          'broadcastLive',
+          'broadcastListeners',
+          'pinnedMessageId',
+          'lastMessagePreview',
+          'lastMessageTime',
+          'isTelegramSynced',
+          'orderMs',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        isValidId(data.id) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.kind is string && data.kind in ['direct', 'group', 'channel', 'secret', 'saved'] &&
+        data.avatarColor is string && data.avatarColor.size() >= 1 && data.avatarColor.size() <= 32 &&
+        data.avatarInitials is string && data.avatarInitials.size() >= 1 && data.avatarInitials.size() <= 8 &&
+        data.isFollowed is bool &&
+        data.followerCount is int && data.followerCount >= 0 && data.followerCount <= 100000000 &&
+        data.unreadCount is int && data.unreadCount >= 0 && data.unreadCount <= 100000 &&
+        data.pinned is bool &&
+        data.muted is bool &&
+        data.description is string && data.description.size() <= 500 &&
+        data.lastMessagePreview is string && data.lastMessagePreview.size() <= 1000 &&
+        data.lastMessageTime is string && data.lastMessageTime.size() <= 64 &&
+        data.isTelegramSynced is bool &&
+        data.orderMs is int && data.orderMs >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        (!('handle' in data) || (data.handle is string && data.handle.size() <= 100)) &&
+        (!('online' in data) || data.online is bool) &&
+        (!('lastSeen' in data) || (data.lastSeen is string && data.lastSeen.size() <= 64)) &&
+        (!('memberCount' in data) || (data.memberCount is int && data.memberCount >= 0)) &&
+        (!('verified' in data) || data.verified is bool) &&
+        (!('selfDestructSeconds' in data) || (data.selfDestructSeconds is int && data.selfDestructSeconds >= 0 && data.selfDestructSeconds <= 86400)) &&
+        (!('e2eFingerprint' in data) || (data.e2eFingerprint is string && data.e2eFingerprint.size() <= 128)) &&
+        (!('broadcastLive' in data) || data.broadcastLive is bool) &&
+        (!('broadcastListeners' in data) || (data.broadcastListeners is int && data.broadcastListeners >= 0)) &&
+        (!('pinnedMessageId' in data) || (data.pinnedMessageId is string && data.pinnedMessageId.size() <= 128));
+    }
+
+    function isValidChatMessage(data) {
+      return data.keys().hasAll([
+          'uid',
+          'id',
+          'chatId',
+          'senderId',
+          'senderName',
+          'text',
+          'timestamp',
+          'isOutgoing',
+          'status',
+          'reactions',
+          'orderMs',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'id',
+          'chatId',
+          'senderId',
+          'senderClientId',
+          'senderName',
+          'senderHandle',
+          'text',
+          'timestamp',
+          'edited',
+          'isOutgoing',
+          'status',
+          'replyToId',
+          'forwardedFrom',
+          'pinned',
+          'silent',
+          'codeBlock',
+          'walletTx',
+          'fileAttachment',
+          'poll',
+          'voiceNote',
+          'reactions',
+          'expiresAt',
+          'orderMs',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        isValidId(data.id) &&
+        isValidId(data.chatId) &&
+        data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128 &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120 &&
+        data.text is string && data.text.size() <= 16000 &&
+        data.timestamp is string && data.timestamp.size() >= 1 && data.timestamp.size() <= 64 &&
+        data.isOutgoing is bool &&
+        data.status is string && data.status in ['sent', 'delivered', 'read'] &&
+        data.reactions is list && data.reactions.size() <= 32 &&
+        data.orderMs is int && data.orderMs >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        (!('senderClientId' in data) || (data.senderClientId is string && data.senderClientId.size() <= 128)) &&
+        (!('senderHandle' in data) || (data.senderHandle is string && data.senderHandle.size() <= 100)) &&
+        (!('edited' in data) || data.edited is bool) &&
+        (!('replyToId' in data) || (data.replyToId is string && data.replyToId.size() <= 128)) &&
+        (!('forwardedFrom' in data) || (data.forwardedFrom is string && data.forwardedFrom.size() <= 120)) &&
+        (!('pinned' in data) || data.pinned is bool) &&
+        (!('silent' in data) || data.silent is bool) &&
+        (!('expiresAt' in data) || (data.expiresAt is int && data.expiresAt >= 0)) &&
+        (!('codeBlock' in data) || (
+          data.codeBlock is map &&
+          data.codeBlock.keys().hasAll(['language', 'code']) &&
+          data.codeBlock.keys().hasOnly(['language', 'code']) &&
+          data.codeBlock.language is string && data.codeBlock.language.size() <= 40 &&
+          data.codeBlock.code is string && data.codeBlock.code.size() <= 16000
+        )) &&
+        (!('walletTx' in data) || (
+          data.walletTx is map &&
+          data.walletTx.keys().hasAll(['amountTon', 'toAddress', 'bodyHash']) &&
+          data.walletTx.keys().hasOnly(['amountTon', 'toAddress', 'bodyHash', 'comment'])
+        )) &&
+        (!('fileAttachment' in data) || (
+          data.fileAttachment is map &&
+          data.fileAttachment.keys().hasAll(['fileId', 'fileUniqueId', 'fileName', 'mimeType', 'fileSizeBytes', 'mediaKind', 'dcId']) &&
+          data.fileAttachment.keys().hasOnly(['fileId', 'fileUniqueId', 'fileName', 'mimeType', 'fileSizeBytes', 'mediaKind', 'dcId']) &&
+          data.fileAttachment.fileId is string && data.fileAttachment.fileId.size() <= 512
+        )) &&
+        (!('poll' in data) || (
+          data.poll is map &&
+          data.poll.keys().hasAll(['question', 'options', 'totalVotes']) &&
+          data.poll.keys().hasOnly(['question', 'options', 'totalVotes', 'closed']) &&
+          data.poll.options is list && data.poll.options.size() <= 10
+        )) &&
+        (!('voiceNote' in data) || (
+          data.voiceNote is map &&
+          data.voiceNote.keys().hasAll(['durationSeconds', 'waveform']) &&
+          data.voiceNote.keys().hasOnly(['durationSeconds', 'waveform'])
+        ));
+    }
+
+    function isValidUserStory(data) {
+      return data.keys().hasAll([
+          'uid',
+          'id',
+          'authorName',
+          'authorInitials',
+          'avatarColor',
+          'text',
+          'createdAt',
+          'viewed',
+          'orderMs',
+          'timestamp'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'id',
+          'authorName',
+          'authorInitials',
+          'avatarColor',
+          'text',
+          'createdAt',
+          'viewed',
+          'orderMs',
+          'timestamp'
+        ]) &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        isValidId(data.id) &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+        data.authorInitials is string && data.authorInitials.size() >= 1 && data.authorInitials.size() <= 8 &&
+        data.avatarColor is string && data.avatarColor.size() >= 1 && data.avatarColor.size() <= 32 &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 280 &&
+        data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64 &&
+        data.viewed is bool &&
+        data.orderMs is int && data.orderMs >= 0 &&
+        data.timestamp is timestamp;
+    }
+
+    function isValidUserWallet(data) {
+      return data.keys().hasAll([
+          'uid',
+          'address',
+          'balanceTon',
+          'network',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'address',
+          'balanceTon',
+          'network',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        data.address is string && data.address.size() <= 128 &&
+        data.balanceTon is number && data.balanceTon >= 0 && data.balanceTon <= 1000000000 &&
+        data.network is string && data.network in ['mainnet', 'testnet'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWalletTx(data) {
+      return data.keys().hasAll([
+          'uid',
+          'id',
+          'direction',
+          'amountTon',
+          'counterparty',
+          'comment',
+          'bodyHash',
+          'timestamp',
+          'status',
+          'orderMs',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'id',
+          'direction',
+          'amountTon',
+          'counterparty',
+          'comment',
+          'bodyHash',
+          'timestamp',
+          'status',
+          'orderMs',
+          'createdAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        isValidId(data.id) &&
+        data.direction is string && data.direction in ['in', 'out'] &&
+        data.amountTon is number && data.amountTon > 0 && data.amountTon <= 1000000000 &&
+        data.counterparty is string && data.counterparty.size() >= 1 && data.counterparty.size() <= 128 &&
+        data.comment is string && data.comment.size() <= 240 &&
+        data.bodyHash is string && data.bodyHash.size() >= 1 && data.bodyHash.size() <= 128 &&
+        data.timestamp is string && data.timestamp.size() >= 1 && data.timestamp.size() <= 64 &&
+        data.status is string && data.status in ['confirmed', 'pending'] &&
+        data.orderMs is int && data.orderMs >= 0 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPublicVideo(data) {
+      return data.keys().hasAll([
+          'fileId',
+          'ownerUid',
+          'title',
+          'mimeType',
+          'fileSizeBytes',
+          'mediaKind',
+          'publishedAt',
+          'orderMs',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'fileId',
+          'ownerUid',
+          'title',
+          'mimeType',
+          'fileSizeBytes',
+          'mediaKind',
+          'publishedAt',
+          'orderMs',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidFileId(data.fileId) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 80 &&
+        data.fileSizeBytes is int && data.fileSizeBytes >= 0 &&
+        data.mediaKind is string && data.mediaKind in ['document', 'photo', 'video', 'audio', 'voice', 'sticker'] &&
+        data.publishedAt is string && data.publishedAt.size() >= 1 && data.publishedAt.size() <= 64 &&
+        data.orderMs is int && data.orderMs >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
       allow list: if false;
@@ -237,6 +563,195 @@ service cloud.firestore {
           );
         allow delete: if isSignedIn() && isValidId(userId) && isValidId(sessionId) && isOwner(userId);
       }
+
+      match /chats/{chatId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(chatId) && isOwner(userId);
+        allow list: if isSignedIn() && isValidId(userId) && isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(chatId) &&
+          isOwner(userId) &&
+          isValidUserChat(incoming()) &&
+          incoming().id == chatId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+        allow update: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(chatId) &&
+          isOwner(userId) &&
+          isValidUserChat(incoming()) &&
+          incoming().uid == existing().uid &&
+          incoming().id == existing().id &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'handle',
+            'avatarColor',
+            'avatarInitials',
+            'online',
+            'lastSeen',
+            'memberCount',
+            'isFollowed',
+            'followerCount',
+            'unreadCount',
+            'pinned',
+            'muted',
+            'verified',
+            'description',
+            'selfDestructSeconds',
+            'e2eFingerprint',
+            'broadcastLive',
+            'broadcastListeners',
+            'pinnedMessageId',
+            'lastMessagePreview',
+            'lastMessageTime',
+            'isTelegramSynced',
+            'orderMs',
+            'updatedAt'
+          ]);
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(chatId) && isOwner(userId);
+
+        match /messages/{messageId} {
+          allow get: if isSignedIn() && isValidId(userId) && isValidId(chatId) && isValidId(messageId) && isOwner(userId);
+          allow list: if isSignedIn() && isValidId(userId) && isValidId(chatId) && isOwner(userId) && resource.data.uid == request.auth.uid;
+          allow create: if isSignedIn() &&
+            isValidId(userId) &&
+            isValidId(chatId) &&
+            isValidId(messageId) &&
+            isOwner(userId) &&
+            isValidChatMessage(incoming()) &&
+            incoming().id == messageId &&
+            incoming().chatId == chatId &&
+            incoming().createdAt == request.time &&
+            incoming().updatedAt == request.time &&
+            get(/databases/$(database)/documents/users/$(userId)/chats/$(chatId)).data.uid == request.auth.uid;
+          allow update: if isSignedIn() &&
+            isValidId(userId) &&
+            isValidId(chatId) &&
+            isValidId(messageId) &&
+            isOwner(userId) &&
+            isValidChatMessage(incoming()) &&
+            incoming().uid == existing().uid &&
+            incoming().id == existing().id &&
+            incoming().chatId == existing().chatId &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time &&
+            get(/databases/$(database)/documents/users/$(userId)/chats/$(chatId)).data.uid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'text',
+              'edited',
+              'status',
+              'pinned',
+              'poll',
+              'reactions',
+              'updatedAt'
+            ]);
+          allow delete: if isSignedIn() && isValidId(userId) && isValidId(chatId) && isValidId(messageId) && isOwner(userId);
+        }
+      }
+
+      match /stories/{storyId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(storyId) && isOwner(userId);
+        allow list: if isSignedIn() && isValidId(userId) && isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(storyId) &&
+          isOwner(userId) &&
+          isValidUserStory(incoming()) &&
+          incoming().id == storyId &&
+          incoming().timestamp == request.time &&
+          get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+        allow update: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(storyId) &&
+          isOwner(userId) &&
+          isValidUserStory(incoming()) &&
+          incoming().uid == existing().uid &&
+          incoming().id == existing().id &&
+          incoming().timestamp == existing().timestamp &&
+          get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['viewed']);
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(storyId) && isOwner(userId);
+      }
+
+      match /wallet/{walletId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(walletId) && isOwner(userId);
+        allow list: if false;
+        allow create: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(walletId) &&
+          isOwner(userId) &&
+          isValidUserWallet(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+        allow update: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(walletId) &&
+          isOwner(userId) &&
+          isValidUserWallet(incoming()) &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'address',
+            'balanceTon',
+            'network',
+            'updatedAt'
+          ]);
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(walletId) && isOwner(userId);
+
+        match /transactions/{txId} {
+          allow get: if isSignedIn() && isValidId(userId) && isValidId(walletId) && isValidId(txId) && isOwner(userId);
+          allow list: if isSignedIn() && isValidId(userId) && isValidId(walletId) && isOwner(userId) && resource.data.uid == request.auth.uid;
+          allow create: if isSignedIn() &&
+            isValidId(userId) &&
+            isValidId(walletId) &&
+            isValidId(txId) &&
+            isOwner(userId) &&
+            isValidWalletTx(incoming()) &&
+            incoming().id == txId &&
+            incoming().createdAt == request.time &&
+            get(/databases/$(database)/documents/users/$(userId)/wallet/$(walletId)).data.uid == request.auth.uid;
+          allow update: if false;
+          allow delete: if isSignedIn() && isValidId(userId) && isValidId(walletId) && isValidId(txId) && isOwner(userId);
+        }
+      }
+    }
+
+    match /publicVideos/{fileId} {
+      allow get: if isValidFileId(fileId);
+      allow list: if true;
+      allow create: if isSignedIn() &&
+        isValidFileId(fileId) &&
+        isValidPublicVideo(incoming()) &&
+        incoming().fileId == fileId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() &&
+        isValidFileId(fileId) &&
+        existing().ownerUid == request.auth.uid &&
+        isValidPublicVideo(incoming()) &&
+        incoming().fileId == existing().fileId &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title',
+          'mimeType',
+          'fileSizeBytes',
+          'mediaKind',
+          'publishedAt',
+          'orderMs',
+          'updatedAt'
+        ]);
+      allow delete: if isSignedIn() &&
+        isValidFileId(fileId) &&
+        existing().ownerUid == request.auth.uid;
     }
   }
 }

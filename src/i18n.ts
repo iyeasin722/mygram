@@ -97,6 +97,9 @@ export interface Translations {
   publicBridgeLabel: string;
   publicBridgeDesc: string;
   backToLoginBtn: string;
+  joinTelegramPlaceholder: string;
+  joinTelegramBtn: string;
+  telegramFollowHint: string;
 }
 
 export const COPY: Record<AppLanguage, Translations> = {
@@ -208,6 +211,9 @@ export const COPY: Record<AppLanguage, Translations> = {
     publicBridgeLabel: 'Public Website Stream Bridge',
     publicBridgeDesc: 'Allow website visitors to stream your connected channel file_ids without logging in',
     backToLoginBtn: 'Sign in to mygram',
+    joinTelegramPlaceholder: 'Follow @channel, t.me/link, or private invite t.me/+...',
+    joinTelegramBtn: 'Follow Channel',
+    telegramFollowHint: 'Connect Telegram Server (MTProto) to follow live Telegram @channels & invite links',
   },
   bn: {
     appName: 'mygram',
@@ -317,5 +323,8 @@ export const COPY: Record<AppLanguage, Translations> = {
     publicBridgeLabel: 'ওয়েবসাইট পাবলিক স্ট্রিম ব্রিজ',
     publicBridgeDesc: 'ভিজিটরদের লগইন ছাড়াই আপনার সংযুক্ত চ্যানেলের file_id ভিডিও দেখার অনুমতি দিন',
     backToLoginBtn: 'mygram-এ লগইন করুন',
+    joinTelegramPlaceholder: '@channel, t.me/লিংক বা প্রাইভেট ইনভাইট t.me/+... দিন',
+    joinTelegramBtn: 'ফলো / যুক্ত হন',
+    telegramFollowHint: 'লাইভ Telegram @চ্যানেল ও ইনভাইট লিংক ফলো করতে Telegram সার্ভার সংযুক্ত করুন',
   },
 };

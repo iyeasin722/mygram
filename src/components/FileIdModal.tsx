@@ -12,11 +12,13 @@ import {
   Video,
   X,
 } from 'lucide-react';
+import { auth, publishPublicVideoInFirestore } from '../firebase';
 import { COPY } from '../i18n';
 import type {
   AppLanguage,
   DecodedFileIdInfo,
   FileAttachment,
+  PublicVideoItem,
   TelegramMediaKind,
 } from '../types';
 import { uploadMediaWithProgress } from '../utils/uploadMedia';
@@ -277,6 +279,10 @@ export const FileIdModal: React.FC<FileIdModalProps> = ({
       body: JSON.stringify(params),
     });
     if (res.ok) {
+      const published = (await res.json()) as PublicVideoItem;
+      if (auth.currentUser) {
+        await publishPublicVideoInFirestore(auth.currentUser.uid, published);
+      }
       setPublishedIds((prev) => ({ ...prev, [params.fileId]: true }));
     }
   };

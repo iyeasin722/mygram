@@ -10,10 +10,12 @@ import { getAuth as getAdminAuth } from 'firebase-admin/auth';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   disconnectTelegram,
+  followTelegramTarget,
   getTelegramMediaInfoForFileId,
   getTelegramStatus,
   hasActivePublicBridge,
   isBotStreamingConfigured,
+  searchTelegramDirectory,
   sendTelegramChatMessage,
   setPublicTelegramBridge,
   startOrPollQrLogin,
@@ -21,13 +23,13 @@ import {
   streamPublicTelegramMediaToResponse,
   streamTelegramMediaToResponse,
   syncTelegramDialogs,
+  toggleTelegramChannelFollow,
   verifyPhoneCode,
   verifyTwoFactorPassword,
 } from './server/telegramService.ts';
 import {
   createFileAttachment,
   decodeTelegramFileId,
-  encodeTelegramFileId,
 } from './server/telegramFileId.ts';
 import type {
   AppLanguage,
@@ -37,13 +39,10 @@ import type {
   Epk3PackStats,
   FileAttachment,
   Message,
-  PollAttachment,
   PublicVideoItem,
-  StoryItem,
   TelegramMediaKind,
   UserSettings,
   VerifiedSourceFile,
-  VoiceAttachment,
   WalletState,
   WalletTransaction,
   WsClientEvent,
@@ -173,11 +172,11 @@ function loadEpk3Stats(): Epk3PackStats {
 
 const epk3Stats: Epk3PackStats = loadEpk3Stats();
 
-let settings: UserSettings = {
-  displayName: 'Yasin Ahmed',
-  username: 'iyeasin',
-  bio: 'Building mygram — fast, pitch-black, encrypted messaging.',
-  phone: '+880 1711-000420',
+const DEFAULT_SETTINGS: UserSettings = {
+  displayName: 'mygram User',
+  username: 'user',
+  bio: '',
+  phone: '',
   language: 'bn',
   amoledBlack: true,
   prismaHighlighting: true,
@@ -185,454 +184,12 @@ let settings: UserSettings = {
   compactMode: false,
 };
 
-let wallet: WalletState = {
-  address: 'UQBk4M9fQ8mW7vL2xK9pR3zN6yT1cV8jD5hA0sE4gF2wBmXr',
-  balanceTon: 48.62,
+const EMPTY_WALLET: WalletState = {
+  address: '',
+  balanceTon: 0,
   network: 'mainnet',
-  transactions: [
-    {
-      id: 'tx-101',
-      direction: 'in',
-      amountTon: 25.0,
-      counterparty: 'UQDr9K...7vMp',
-      comment: 'mygram bounty settlement',
-      bodyHash: 'f4c9a12b8e0d41e39a76c1b8e93f012a4d5c6e7f8a9b0c1d2e3f4a5b6c7d8e9f',
-      timestamp: 'Yesterday, 19:42',
-      status: 'confirmed',
-    },
-    {
-      id: 'tx-102',
-      direction: 'out',
-      amountTon: 4.5,
-      counterparty: 'UQCx2P...9nQa',
-      comment: 'Sticker pack creator tip',
-      bodyHash: '8a31d0e7c4b29f106e85a3d7c2f94b0e1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d',
-      timestamp: 'Today, 08:15',
-      status: 'confirmed',
-    },
-  ],
+  transactions: [],
 };
-
-const chats: Chat[] = [
-  {
-    id: 'chat-saved',
-    title: 'Saved Messages',
-    kind: 'saved',
-    avatarColor: '#2AABEE',
-    avatarInitials: 'SM',
-    isFollowed: true,
-    followerCount: 1,
-    unreadCount: 0,
-    pinned: true,
-    muted: false,
-    description: 'Private cloud storage for code snippets, notes, and BoC payloads.',
-    lastMessagePreview: 'Prisma syntax highlighting & EPK3 pack notes',
-    lastMessageTime: '09:12',
-  },
-  {
-    id: 'chat-core',
-    title: 'mygram Core',
-    handle: '@mygram_dev',
-    kind: 'group',
-    avatarColor: '#1E293B',
-    avatarInitials: 'MG',
-    memberCount: 14,
-    isFollowed: true,
-    followerCount: 14,
-    unreadCount: 2,
-    pinned: true,
-    muted: false,
-    verified: true,
-    description: 'Core engineering channel for mygram Android & Web.',
-    broadcastLive: true,
-    broadcastListeners: 6,
-    pinnedMessageId: 'm-5',
-    lastMessagePreview: 'Rust MTProto engine session check passed',
-    lastMessageTime: '09:04',
-  },
-  {
-    id: 'chat-secret',
-    title: 'Amina Rahman',
-    handle: '@amina_r',
-    kind: 'secret',
-    avatarColor: '#10B981',
-    avatarInitials: 'AR',
-    online: true,
-    isFollowed: true,
-    followerCount: 128,
-    unreadCount: 1,
-    pinned: false,
-    muted: false,
-    description: 'End-to-end encrypted secret chat backed by tde2e key exchange.',
-    selfDestructSeconds: 30,
-    e2eFingerprint: '7E92 A41C 09F8 B32D 5510 E64B 8A19 C304',
-    lastMessagePreview: 'Verified the key fingerprint on both devices.',
-    lastMessageTime: '08:48',
-  },
-  {
-    id: 'chat-releases',
-    title: 'Nightly Releases & Changelog',
-    handle: '@black_releases',
-    kind: 'channel',
-    avatarColor: '#6366F1',
-    avatarInitials: 'NR',
-    memberCount: 4820,
-    isFollowed: true,
-    followerCount: 4820,
-    unreadCount: 0,
-    pinned: false,
-    muted: true,
-    verified: true,
-    description: 'Automated release notes, EPK3 pack builds, and VoIP broadcast updates.',
-    lastMessagePreview: 'EPK3 v3 pack reduced to 3.49 MB (-23.3%)',
-    lastMessageTime: 'Yesterday',
-  },
-  {
-    id: 'chat-ton',
-    title: 'Gram Wallet Hub',
-    handle: '@gram_wallet',
-    kind: 'direct',
-    avatarColor: '#0EA5E9',
-    avatarInitials: 'GW',
-    online: true,
-    isFollowed: true,
-    followerCount: 942,
-    unreadCount: 0,
-    pinned: false,
-    muted: false,
-    verified: true,
-    description: 'TON Connect cell validation & transaction body hash assistant.',
-    lastMessagePreview: 'BoC envelope verified: 48.62 TON available',
-    lastMessageTime: 'Yesterday',
-  },
-  {
-    id: 'chat-api',
-    title: 'Telegram Developers API',
-    handle: '@telegram_api',
-    kind: 'channel',
-    avatarColor: '#0284C7',
-    avatarInitials: 'TD',
-    memberCount: 12450,
-    isFollowed: false,
-    followerCount: 12450,
-    unreadCount: 0,
-    pinned: false,
-    muted: false,
-    verified: true,
-    description: 'Official MTProto layer updates, Bot API releases, and open-source SDK notes.',
-    lastMessagePreview: 'Layer 195 schema & reproducible build checklist published',
-    lastMessageTime: 'Yesterday',
-  },
-  {
-    id: 'chat-ton-feed',
-    title: 'TON Ecosystem Pulse',
-    handle: '@ton_pulse',
-    kind: 'channel',
-    avatarColor: '#8B5CF6',
-    avatarInitials: 'TP',
-    memberCount: 6310,
-    isFollowed: false,
-    followerCount: 6310,
-    unreadCount: 0,
-    pinned: false,
-    muted: false,
-    verified: true,
-    description: 'Real-time TON validator metrics, Wallet Connect updates, and community grants.',
-    lastMessagePreview: 'TON Connect v2 proof signing spec updated',
-    lastMessageTime: 'Yesterday',
-  },
-];
-
-const messagesByChat: Record<string, Message[]> = {
-  'chat-saved': [
-    {
-      id: 'm-1',
-      chatId: 'chat-saved',
-      senderId: 'me',
-      senderName: 'Yasin Ahmed',
-      text: 'Pinned the EPK3 emoji reconstruction spec for quick reference. All 3,606 emojis decode at 64x64 with zero quality gate failures.',
-      timestamp: '09:10',
-      isOutgoing: true,
-      status: 'read',
-      reactions: [{ emoji: '⚡', count: 1, reacted: true }],
-    },
-    {
-      id: 'm-2',
-      chatId: 'chat-saved',
-      senderId: 'me',
-      senderName: 'Yasin Ahmed',
-      text: 'Gram Wallet BoC body hash helper (ported from gram-wallet Rust crate):',
-      timestamp: '09:12',
-      isOutgoing: true,
-      status: 'read',
-      codeBlock: {
-        language: 'rust',
-        code: `pub fn message_body_hash(boc: String) -> Result<String> {
-    let message = checked(Msg::<TonCell>::from_boc(checked(STANDARD.decode(boc))?))?;
-    Ok(STANDARD.encode(checked(message.body.value.cell_hash())?.as_slice()))
-}`,
-      },
-      reactions: [],
-    },
-  ],
-  'chat-core': [
-    {
-      id: 'm-3',
-      chatId: 'chat-core',
-      senderId: 'u-tariq',
-      senderName: 'Tariq Hasan',
-      senderHandle: '@tariq_cpp',
-      text: 'Just finished tuning `tgnet` engine mode with Rust MTProto sessions. Stalled racer rotation cuts reconnect latency dramatically.',
-      timestamp: '08:51',
-      isOutgoing: false,
-      status: 'read',
-      reactions: [{ emoji: '🔥', count: 4, reacted: true }],
-    },
-    {
-      id: 'm-4',
-      chatId: 'chat-core',
-      senderId: 'u-nadia',
-      senderName: 'Nadia Karim',
-      senderHandle: '@nadia_ui',
-      text: 'Added Prisma syntax highlighting support for C++, Rust, TypeScript, and Kotlin code blocks inside chat bubbles:',
-      timestamp: '09:02',
-      isOutgoing: false,
-      status: 'read',
-      codeBlock: {
-        language: 'cpp',
-        code: `TokenList tokens = highlighter.tokenize(source, "rust");
-// Safe to call concurrently across render threads
-for (const auto& group : highlighter.languageGroups()) {
-    registerLanguage(group.id, group.name);
-}`,
-      },
-      reactions: [{ emoji: '👏', count: 3, reacted: false }],
-    },
-    {
-      id: 'm-5',
-      chatId: 'chat-core',
-      senderId: 'u-tariq',
-      senderName: 'Tariq Hasan',
-      senderHandle: '@tariq_cpp',
-      text: 'Rust MTProto engine session check passed — group voice broadcast stage is live if anyone wants to test audio sync.',
-      timestamp: '09:04',
-      isOutgoing: false,
-      status: 'read',
-      pinned: true,
-      reactions: [],
-    },
-    {
-      id: 'm-13',
-      chatId: 'chat-core',
-      senderId: 'u-nadia',
-      senderName: 'Nadia Karim',
-      senderHandle: '@nadia_ui',
-      text: 'Which Telegram-Android module should we benchmark next in mygram?',
-      timestamp: '09:06',
-      isOutgoing: false,
-      status: 'read',
-      poll: {
-        question: 'Next Telegram-Android module to benchmark?',
-        totalVotes: 29,
-        options: [
-          { id: 'opt-1', text: 'tgnet (MTProto Transport)', votes: 14, votedByMe: true },
-          { id: 'opt-2', text: 'tde2e (Secret Chat Crypto)', votes: 9, votedByMe: false },
-          { id: 'opt-3', text: 'Stories & VoIP Opus Stream', votes: 6, votedByMe: false },
-        ],
-      },
-      reactions: [{ emoji: '🚀', count: 5, reacted: false }],
-    },
-    {
-      id: 'm-14',
-      chatId: 'chat-core',
-      senderId: 'u-tariq',
-      senderName: 'Tariq Hasan',
-      senderHandle: '@tariq_cpp',
-      text: '',
-      timestamp: '09:08',
-      isOutgoing: false,
-      status: 'read',
-      voiceNote: {
-        durationSeconds: 12,
-        waveform: [18, 42, 76, 54, 88, 65, 34, 72, 95, 62, 48, 82, 58, 39, 71, 84, 52, 28, 64, 46, 32, 22],
-      },
-      reactions: [],
-    },
-    (() => {
-      const demoPath = path.resolve(process.cwd(), 'server/assets/mygram_demo.mp4');
-      const demoBytes = fs.existsSync(demoPath) ? fs.readFileSync(demoPath).length : 31900;
-      const ids = encodeTelegramFileId({
-        mediaKind: 'video',
-        dcId: 2,
-        mediaId: 7719283746152435n,
-        accessHash: -1298374651928374n,
-      });
-      return {
-        id: 'm-15',
-        chatId: 'chat-core',
-        senderId: 'u-nadia',
-        senderName: 'Nadia Karim',
-        senderHandle: '@nadia_ui',
-        text: 'Telegram file_id video preview clip ready — click Show Video or Inspect file_id.',
-        timestamp: '09:11',
-        isOutgoing: false,
-        status: 'read' as const,
-        fileAttachment: {
-          fileId: ids.fileId,
-          fileUniqueId: ids.fileUniqueId,
-          fileName: 'mygram_mtproto_demo.mp4',
-          mimeType: 'video/mp4',
-          fileSizeBytes: demoBytes,
-          mediaKind: 'video' as const,
-          dcId: 2,
-        },
-        reactions: [{ emoji: '🎬', count: 6, reacted: true }],
-      };
-    })(),
-  ],
-  'chat-secret': [
-    {
-      id: 'm-6',
-      chatId: 'chat-secret',
-      senderId: 'u-amina',
-      senderName: 'Amina Rahman',
-      senderHandle: '@amina_r',
-      text: 'Switched to tde2e secret chat with 30s self-destruct timer enabled.',
-      timestamp: '08:45',
-      isOutgoing: false,
-      status: 'read',
-      reactions: [],
-    },
-    {
-      id: 'm-7',
-      chatId: 'chat-secret',
-      senderId: 'me',
-      senderName: 'Yasin Ahmed',
-      text: 'Fingerprint matches `7E92 A41C 09F8 B32D`. Ready to share deployment keys.',
-      timestamp: '08:47',
-      isOutgoing: true,
-      status: 'read',
-      reactions: [],
-    },
-    {
-      id: 'm-8',
-      chatId: 'chat-secret',
-      senderId: 'u-amina',
-      senderName: 'Amina Rahman',
-      senderHandle: '@amina_r',
-      text: 'Verified the key fingerprint on both devices.',
-      timestamp: '08:48',
-      isOutgoing: false,
-      status: 'read',
-      reactions: [{ emoji: '🔒', count: 1, reacted: true }],
-    },
-  ],
-  'chat-releases': [
-    {
-      id: 'm-9',
-      chatId: 'chat-releases',
-      senderId: 'ch-releases',
-      senderName: 'Nightly Releases & Changelog',
-      text: 'EPK3 v3 pack reduced to 3.49 MB (-23.3% vs original 4.55 MB). Includes 3,606 verified emojis, 363 internal masks, and 149 DEFLATE-compressed palettes.',
-      timestamp: 'Yesterday',
-      isOutgoing: false,
-      status: 'read',
-      fileAttachment: (() => {
-        const ids = encodeTelegramFileId({
-          mediaKind: 'document',
-          dcId: 2,
-          mediaId: 5318492018472910421n,
-          accessHash: -4920184729104218831n,
-        });
-        return {
-          fileId: ids.fileId,
-          fileUniqueId: ids.fileUniqueId,
-          fileName: 'epk3_v3_emoji_atlas.pack',
-          mimeType: 'application/octet-stream',
-          fileSizeBytes: 3492338,
-          mediaKind: 'document',
-          dcId: 2,
-        };
-      })(),
-      reactions: [{ emoji: '🚀', count: 142, reacted: true }],
-    },
-  ],
-  'chat-ton': [
-    {
-      id: 'm-10',
-      chatId: 'chat-ton',
-      senderId: 'bot-gram',
-      senderName: 'Gram Wallet Hub',
-      text: 'Connected to TON Mainnet. Send or inspect any Bag-of-Cells (BoC) payload using the Gram Wallet drawer.',
-      timestamp: 'Yesterday',
-      isOutgoing: false,
-      status: 'read',
-      walletTx: {
-        amountTon: '25.00',
-        toAddress: 'UQBk4M9fQ8mW7vL2xK9pR3zN6yT1cV8jD5hA0sE4gF2wBmXr',
-        bodyHash: 'f4c9a12b8e0d41e39a76c1b8e93f012a4d5c6e7f8a9b0c1d2e3f4a5b6c7d8e9f',
-        comment: 'mygram bounty settlement',
-      },
-      reactions: [],
-    },
-  ],
-  'chat-api': [
-    {
-      id: 'm-11',
-      chatId: 'chat-api',
-      senderId: 'ch-api',
-      senderName: 'Telegram Developers API',
-      text: 'Welcome to the Telegram Developers API channel. Follow to receive live schema updates and open-source build notices.',
-      timestamp: 'Yesterday',
-      isOutgoing: false,
-      status: 'read',
-      reactions: [{ emoji: '⚡', count: 312, reacted: false }],
-    },
-  ],
-  'chat-ton-feed': [
-    {
-      id: 'm-12',
-      chatId: 'chat-ton-feed',
-      senderId: 'ch-ton',
-      senderName: 'TON Ecosystem Pulse',
-      text: 'TON Connect v2 proof signing spec updated with deterministic BoC cell validation.',
-      timestamp: 'Yesterday',
-      isOutgoing: false,
-      status: 'read',
-      reactions: [{ emoji: '💎', count: 184, reacted: false }],
-    },
-  ],
-};
-
-const stories: StoryItem[] = [
-  {
-    id: 'st-1',
-    authorName: 'Tariq Hasan',
-    authorInitials: 'TH',
-    avatarColor: '#2AABEE',
-    text: 'Synced Telegram-Android TMessagesProj + tgnet transport layer on mygram.',
-    createdAt: '08:50',
-    viewed: false,
-  },
-  {
-    id: 'st-2',
-    authorName: 'Nadia Karim',
-    authorInitials: 'NK',
-    avatarColor: '#6366F1',
-    text: 'Prisma syntax highlighting + AMOLED black theme looks crisp on mobile.',
-    createdAt: '09:01',
-    viewed: false,
-  },
-  {
-    id: 'st-3',
-    authorName: 'Amina Rahman',
-    authorInitials: 'AR',
-    avatarColor: '#10B981',
-    text: 'tde2e secret chat fingerprint verification + 4-digit Passcode Lock active.',
-    createdAt: '09:10',
-    viewed: true,
-  },
-];
 
 function formatTimeNow(): string {
   const now = new Date();
@@ -922,491 +479,145 @@ app.post('/api/telegram/public-bridge', requireFirebaseAuth, async (req, res) =>
   return res.json(status);
 });
 
+app.post('/api/telegram/follow', requireFirebaseAuth, async (req, res) => {
+  try {
+    const uid = (req as AuthenticatedRequest).authUser!.uid;
+    const target = typeof req.body?.target === 'string' ? req.body.target : '';
+    const result = await followTelegramTarget(uid, target);
+
+    const existingChats = telegramChatsByUid.get(uid) ?? [];
+    const filtered = existingChats.filter((c) => c.id !== result.chat.id);
+    telegramChatsByUid.set(uid, [result.chat, ...filtered]);
+
+    const msgMap = telegramMessagesByUid.get(uid) ?? {};
+    msgMap[result.chat.id] = result.messages;
+    telegramMessagesByUid.set(uid, msgMap);
+
+    broadcastToUser(uid, { type: 'chat:created', chat: result.chat, messages: result.messages });
+    return res.status(201).json(result);
+  } catch (err) {
+    return res.status(400).json({
+      error: err instanceof Error ? err.message : 'Failed to follow Telegram channel or user',
+    });
+  }
+});
+
+app.get('/api/telegram/search', requireFirebaseAuth, async (req, res) => {
+  const uid = (req as AuthenticatedRequest).authUser!.uid;
+  const q = typeof req.query.q === 'string' ? req.query.q : '';
+  const results = await searchTelegramDirectory(uid, q);
+  const existingIds = new Set((telegramChatsByUid.get(uid) ?? []).filter((c) => c.isFollowed).map((c) => c.id));
+  const merged = results.map((r) => (existingIds.has(r.id) ? { ...r, isFollowed: true } : r));
+  res.json({ results: merged });
+});
+
 app.get('/api/bootstrap', requireFirebaseAuth, async (req, res) => {
   const uid = (req as AuthenticatedRequest).authUser!.uid;
   const telegram = await getTelegramStatus(uid);
   const tgChats = telegramChatsByUid.get(uid) ?? [];
   const tgMessages = telegramMessagesByUid.get(uid) ?? {};
   const payload: BootstrapPayload = {
-    settings,
-    chats: [...tgChats, ...chats],
-    messagesByChat: { ...messagesByChat, ...tgMessages },
-    stories,
-    wallet,
+    settings: DEFAULT_SETTINGS,
+    chats: tgChats,
+    messagesByChat: tgMessages,
+    stories: [],
+    wallet: EMPTY_WALLET,
     epk3Stats,
     telegram,
   };
   res.json(payload);
 });
 
-app.post('/api/stories', requireFirebaseAuth, (req, res) => {
-  const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 280) : '';
-  if (!text) {
-    return res.status(400).json({ error: 'Story text is required' });
-  }
-  const user = (req as AuthenticatedRequest).authUser!;
-  const authorName =
-    typeof req.body?.authorName === 'string' && req.body.authorName.trim()
-      ? req.body.authorName.trim().slice(0, 48)
-      : settings.displayName || user.name || 'mygram User';
-  const words = authorName.split(/\s+/).filter(Boolean);
-  const authorInitials =
-    words.length >= 2
-      ? `${words[0][0]}${words[1][0]}`.toUpperCase()
-      : authorName.slice(0, 2).toUpperCase();
-  const palette = ['#2AABEE', '#10B981', '#6366F1', '#F59E0B', '#EC4899'];
-  const story: StoryItem = {
-    id: `st-${Date.now()}`,
-    authorName,
-    authorInitials,
-    avatarColor: palette[stories.length % palette.length],
-    text,
-    createdAt: formatTimeNow(),
-    viewed: false,
-  };
-  stories.unshift(story);
-  broadcastEvent({ type: 'story:created', story });
-  return res.status(201).json(story);
-});
-
 app.patch('/api/profile', requireFirebaseAuth, (req, res) => {
   const b = req.body as Partial<UserSettings>;
   const nextLanguage: AppLanguage =
-    b.language === 'en' || b.language === 'bn' ? b.language : settings.language;
-  settings = {
-    displayName: typeof b.displayName === 'string' ? b.displayName : settings.displayName,
-    username: typeof b.username === 'string' ? b.username : settings.username,
-    bio: typeof b.bio === 'string' ? b.bio : settings.bio,
-    phone: typeof b.phone === 'string' ? b.phone : settings.phone,
+    b.language === 'en' || b.language === 'bn' ? b.language : DEFAULT_SETTINGS.language;
+  const normalized: UserSettings = {
+    displayName: typeof b.displayName === 'string' ? b.displayName : DEFAULT_SETTINGS.displayName,
+    username: typeof b.username === 'string' ? b.username : DEFAULT_SETTINGS.username,
+    bio: typeof b.bio === 'string' ? b.bio : DEFAULT_SETTINGS.bio,
+    phone: typeof b.phone === 'string' ? b.phone : DEFAULT_SETTINGS.phone,
     language: nextLanguage,
-    amoledBlack: typeof b.amoledBlack === 'boolean' ? b.amoledBlack : settings.amoledBlack,
+    amoledBlack: typeof b.amoledBlack === 'boolean' ? b.amoledBlack : DEFAULT_SETTINGS.amoledBlack,
     prismaHighlighting:
-      typeof b.prismaHighlighting === 'boolean' ? b.prismaHighlighting : settings.prismaHighlighting,
+      typeof b.prismaHighlighting === 'boolean'
+        ? b.prismaHighlighting
+        : DEFAULT_SETTINGS.prismaHighlighting,
     rustMtprotoEngine:
-      typeof b.rustMtprotoEngine === 'boolean' ? b.rustMtprotoEngine : settings.rustMtprotoEngine,
-    compactMode: typeof b.compactMode === 'boolean' ? b.compactMode : settings.compactMode,
+      typeof b.rustMtprotoEngine === 'boolean'
+        ? b.rustMtprotoEngine
+        : DEFAULT_SETTINGS.rustMtprotoEngine,
+    compactMode: typeof b.compactMode === 'boolean' ? b.compactMode : DEFAULT_SETTINGS.compactMode,
   };
-  res.json(settings);
+  res.json(normalized);
 });
 
-app.post('/api/chats', requireFirebaseAuth, (req, res) => {
-  const title = typeof req.body.title === 'string' ? req.body.title.trim() : '';
-  const kind = req.body.kind as Chat['kind'];
-  if (!title) {
-    return res.status(400).json({ error: 'Chat title is required' });
-  }
-  const validKinds: Chat['kind'][] = ['direct', 'group', 'channel', 'secret'];
-  const safeKind = validKinds.includes(kind) ? kind : 'direct';
-  const words = title.split(/\s+/).filter(Boolean);
-  const initials =
-    words.length >= 2
-      ? `${words[0][0]}${words[1][0]}`.toUpperCase()
-      : title.slice(0, 2).toUpperCase();
-  const palette = ['#2AABEE', '#10B981', '#6366F1', '#F59E0B', '#EC4899'];
-  const avatarColor = palette[chats.length % palette.length];
-  const id = `chat-${Date.now()}`;
-  const fingerprint =
-    safeKind === 'secret'
-      ? crypto
-          .randomBytes(16)
-          .toString('hex')
-          .toUpperCase()
-          .match(/.{1,4}/g)
-          ?.join(' ')
-      : undefined;
-
-  const newChat: Chat = {
-    id,
-    title,
-    handle: `@${title.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
-    kind: safeKind,
-    avatarColor,
-    avatarInitials: initials,
-    online: safeKind === 'direct' || safeKind === 'secret',
-    memberCount: safeKind === 'group' || safeKind === 'channel' ? 1 : undefined,
-    isFollowed: true,
-    followerCount: 1,
-    unreadCount: 0,
-    pinned: false,
-    muted: false,
-    description:
-      safeKind === 'secret'
-        ? 'End-to-end encrypted secret chat backed by tde2e key exchange.'
-        : safeKind === 'channel'
-          ? 'Broadcast channel.'
-          : 'Conversation in mygram.',
-    selfDestructSeconds: safeKind === 'secret' ? 30 : undefined,
-    e2eFingerprint: fingerprint,
-    lastMessagePreview:
-      safeKind === 'secret' ? 'Secret chat created with tde2e keys' : 'Chat created',
-    lastMessageTime: formatTimeNow(),
-  };
-
-  chats.unshift(newChat);
-  messagesByChat[id] = [
-    {
-      id: `m-${Date.now()}`,
-      chatId: id,
-      senderId: 'system',
-      senderName: newChat.title,
-      text:
-        safeKind === 'secret'
-          ? `Encrypted session initialized. Key fingerprint: ${fingerprint}`
-          : `Started conversation with ${newChat.title}.`,
-      timestamp: formatTimeNow(),
-      isOutgoing: false,
-      status: 'read',
-      reactions: [],
-    },
-  ];
-  broadcastEvent({ type: 'chat:created', chat: newChat, messages: messagesByChat[id] });
-  res.status(201).json({ chat: newChat, messages: messagesByChat[id] });
-});
-
-app.post('/api/chats/:chatId/follow', requireFirebaseAuth, (req, res) => {
-  const chat = chats.find((c) => c.id === req.params.chatId);
-  if (!chat) return res.status(404).json({ error: 'Chat not found' });
-
+app.post('/api/chats/:chatId/follow', requireFirebaseAuth, async (req, res) => {
+  const uid = (req as AuthenticatedRequest).authUser!.uid;
+  const chatId = String(req.params.chatId ?? '');
+  const tgChats = telegramChatsByUid.get(uid) ?? [];
+  const tgChat = tgChats.find((c) => c.id === chatId);
   const nextFollowed =
-    typeof req.body?.follow === 'boolean' ? req.body.follow : !chat.isFollowed;
-  if (nextFollowed !== chat.isFollowed) {
-    chat.isFollowed = nextFollowed;
+    typeof req.body?.follow === 'boolean' ? req.body.follow : !(tgChat?.isFollowed ?? true);
+
+  let ok = true;
+  if (chatId.startsWith('tg-')) {
+    ok = await toggleTelegramChannelFollow(uid, chatId, nextFollowed);
+  }
+  if (tgChat && nextFollowed !== tgChat.isFollowed) {
+    tgChat.isFollowed = nextFollowed;
     const delta = nextFollowed ? 1 : -1;
-    chat.followerCount = Math.max(0, chat.followerCount + delta);
-    if (typeof chat.memberCount === 'number') {
-      chat.memberCount = Math.max(0, chat.memberCount + delta);
+    tgChat.followerCount = Math.max(0, tgChat.followerCount + delta);
+    if (typeof tgChat.memberCount === 'number') {
+      tgChat.memberCount = Math.max(0, tgChat.memberCount + delta);
     }
+    broadcastToUser(uid, { type: 'chat:updated', chat: tgChat });
   }
-
-  broadcastEvent({ type: 'chat:updated', chat });
-  res.json(chat);
-});
-
-app.patch('/api/chats/:chatId', requireFirebaseAuth, (req, res) => {
-  const uid = (req as AuthenticatedRequest).authUser!.uid;
-  const tgChats = telegramChatsByUid.get(uid) ?? [];
-  const chat =
-    tgChats.find((c) => c.id === req.params.chatId) ??
-    chats.find((c) => c.id === req.params.chatId);
-  if (!chat) return res.status(404).json({ error: 'Chat not found' });
-
-  if (typeof req.body.pinned === 'boolean') chat.pinned = req.body.pinned;
-  if (typeof req.body.muted === 'boolean') chat.muted = req.body.muted;
-  if (typeof req.body.unreadCount === 'number') chat.unreadCount = req.body.unreadCount;
-  if (typeof req.body.selfDestructSeconds === 'number') {
-    chat.selfDestructSeconds = req.body.selfDestructSeconds;
-  }
-  if (typeof req.body.broadcastLive === 'boolean') {
-    chat.broadcastLive = req.body.broadcastLive;
-    chat.broadcastListeners = req.body.broadcastLive ? (chat.broadcastListeners || 1) : 0;
-  }
-
-  broadcastEvent({ type: 'chat:updated', chat });
-  res.json(chat);
-});
-
-app.patch('/api/chats/:chatId/pin-message', requireFirebaseAuth, (req, res) => {
-  const uid = (req as AuthenticatedRequest).authUser!.uid;
-  const chatId = String(req.params.chatId);
-  const tgChats = telegramChatsByUid.get(uid) ?? [];
-  const chat = tgChats.find((c) => c.id === chatId) ?? chats.find((c) => c.id === chatId);
-  if (!chat) return res.status(404).json({ error: 'Chat not found' });
-
-  const messageId =
-    typeof req.body?.messageId === 'string' && req.body.messageId.trim()
-      ? req.body.messageId.trim()
-      : undefined;
-
-  const msgList = telegramMessagesByUid.get(uid)?.[chatId] ?? messagesByChat[chatId] ?? [];
-  if (messageId) {
-    const target = msgList.find((m) => m.id === messageId);
-    if (!target) return res.status(404).json({ error: 'Message not found' });
-    chat.pinnedMessageId = messageId;
-    for (const m of msgList) {
-      const nextPinned = m.id === messageId;
-      if (Boolean(m.pinned) !== nextPinned) {
-        m.pinned = nextPinned;
-        broadcastEvent({ type: 'message:updated', message: m, chat });
-      }
-    }
-  } else {
-    chat.pinnedMessageId = undefined;
-    for (const m of msgList) {
-      if (m.pinned) {
-        m.pinned = false;
-        broadcastEvent({ type: 'message:updated', message: m, chat });
-      }
-    }
-  }
-
-  broadcastEvent({ type: 'chat:updated', chat });
-  return res.json(chat);
+  return res.json({ ok, isFollowed: nextFollowed, chat: tgChat ?? null });
 });
 
 app.post('/api/chats/:chatId/messages', requireFirebaseAuth, async (req, res) => {
   const uid = (req as AuthenticatedRequest).authUser!.uid;
-  const chatId = String(req.params.chatId);
+  const chatId = String(req.params.chatId ?? '');
+  if (!chatId.startsWith('tg-')) {
+    return res.status(400).json({ error: 'Use Cloud Firestore directly for non-MTProto chats' });
+  }
   const tgChats = telegramChatsByUid.get(uid) ?? [];
   const tgChat = tgChats.find((c) => c.id === chatId);
-  const localChat = chats.find((c) => c.id === chatId);
-  const chat = tgChat ?? localChat;
-  if (!chat) return res.status(404).json({ error: 'Chat not found' });
-
-  const text = typeof req.body.text === 'string' ? req.body.text.trim() : '';
-  const codeBlock = req.body.codeBlock;
-  const walletTx = req.body.walletTx;
-  const rawFile = req.body.fileAttachment as Partial<FileAttachment> | undefined;
-  const rawPoll = req.body.poll as
-    | { question?: unknown; options?: Array<{ text?: unknown }> | unknown[] }
-    | undefined;
-  const rawVoice = req.body.voiceNote as
-    | { durationSeconds?: unknown; waveform?: unknown[] }
-    | undefined;
-  const replyToId = typeof req.body.replyToId === 'string' ? req.body.replyToId : undefined;
-  const forwardedFrom =
-    typeof req.body.forwardedFrom === 'string' && req.body.forwardedFrom.trim()
-      ? req.body.forwardedFrom.trim().slice(0, 64)
-      : undefined;
-  const silent = Boolean(req.body.silent);
-  const senderClientId =
-    typeof req.body.senderClientId === 'string' ? req.body.senderClientId : undefined;
-  const senderName =
-    typeof req.body.senderName === 'string' && req.body.senderName.trim()
-      ? req.body.senderName.trim()
-      : settings.displayName;
-
-  const validKinds: TelegramMediaKind[] = [
-    'document',
-    'photo',
-    'video',
-    'audio',
-    'voice',
-    'sticker',
-  ];
-  const fileAttachment: FileAttachment | undefined =
-    rawFile && (typeof rawFile.fileId === 'string' || typeof rawFile.fileName === 'string')
-      ? createFileAttachment({
-          fileId: typeof rawFile.fileId === 'string' ? rawFile.fileId : undefined,
-          fileName:
-            typeof rawFile.fileName === 'string' && rawFile.fileName.trim()
-              ? rawFile.fileName
-              : 'telegram_media.bin',
-          mimeType: typeof rawFile.mimeType === 'string' ? rawFile.mimeType : undefined,
-          fileSizeBytes:
-            typeof rawFile.fileSizeBytes === 'number' && Number.isFinite(rawFile.fileSizeBytes)
-              ? rawFile.fileSizeBytes
-              : 0,
-          mediaKind: validKinds.includes(rawFile.mediaKind as TelegramMediaKind)
-            ? (rawFile.mediaKind as TelegramMediaKind)
-            : undefined,
-          dcId: typeof rawFile.dcId === 'number' ? rawFile.dcId : 2,
-        })
-      : undefined;
-
-  let poll: PollAttachment | undefined;
-  if (rawPoll && typeof rawPoll.question === 'string' && Array.isArray(rawPoll.options)) {
-    const question = rawPoll.question.trim().slice(0, 200);
-    const cleanedOptions = rawPoll.options
-      .map((opt, idx) => {
-        const optText =
-          typeof opt === 'string'
-            ? opt.trim()
-            : opt && typeof opt === 'object' && 'text' in opt && typeof opt.text === 'string'
-              ? opt.text.trim()
-              : '';
-        return optText
-          ? { id: `opt-${Date.now()}-${idx}`, text: optText.slice(0, 100), votes: 0, votedByMe: false }
-          : null;
-      })
-      .filter((o): o is NonNullable<typeof o> => o !== null)
-      .slice(0, 6);
-    if (question && cleanedOptions.length >= 2) {
-      poll = { question, options: cleanedOptions, totalVotes: 0 };
-    }
-  }
-
-  let voiceNote: VoiceAttachment | undefined;
-  if (rawVoice && typeof rawVoice.durationSeconds === 'number' && Number.isFinite(rawVoice.durationSeconds)) {
-    const durationSeconds = Math.max(1, Math.min(600, Math.round(rawVoice.durationSeconds)));
-    const rawWave = Array.isArray(rawVoice.waveform) ? rawVoice.waveform : [];
-    const waveform = rawWave
-      .slice(0, 48)
-      .map((v) => Math.max(5, Math.min(100, Math.round(Number(v) || 25))));
-    voiceNote = {
-      durationSeconds,
-      waveform: waveform.length >= 8 ? waveform : [24, 52, 78, 44, 86, 60, 35, 70, 50, 30],
-    };
-  }
-
-  if (!text && !codeBlock && !walletTx && !fileAttachment && !poll && !voiceNote) {
+  const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+  const rawFile = req.body?.fileAttachment as Partial<FileAttachment> | undefined;
+  const rawPoll = req.body?.poll as { question?: unknown } | undefined;
+  const rawVoice = req.body?.voiceNote as { durationSeconds?: unknown } | undefined;
+  const outboundText =
+    text ||
+    (rawPoll && typeof rawPoll.question === 'string'
+      ? `Poll: ${rawPoll.question}`
+      : rawVoice && typeof rawVoice.durationSeconds === 'number'
+        ? `Voice Note (${Math.round(rawVoice.durationSeconds)}s)`
+        : rawFile && typeof rawFile.fileId === 'string'
+          ? `File (${rawFile.fileName || 'media'}) · file_id: ${rawFile.fileId}`
+          : '');
+  if (!outboundText) {
     return res.status(400).json({ error: 'Message content is required' });
   }
 
-  if (tgChat) {
-    try {
-      const outboundText =
-        text ||
-        (poll
-          ? `Poll: ${poll.question}`
-          : voiceNote
-            ? `Voice Note (${voiceNote.durationSeconds}s)`
-            : fileAttachment
-              ? `File (${fileAttachment.fileName}) · file_id: ${fileAttachment.fileId}`
-              : '');
-      const sent = await sendTelegramChatMessage(uid, tgChat.id, outboundText);
-      if (sent) {
-        if (fileAttachment) sent.fileAttachment = fileAttachment;
-        if (poll) sent.poll = poll;
-        if (voiceNote) sent.voiceNote = voiceNote;
-        if (forwardedFrom) sent.forwardedFrom = forwardedFrom;
-        if (silent) sent.silent = true;
-        updateChatPreview(tgChat, sent);
-        const msgMap = telegramMessagesByUid.get(uid) ?? {};
-        msgMap[tgChat.id] = [...(msgMap[tgChat.id] ?? []), sent];
-        telegramMessagesByUid.set(uid, msgMap);
-        broadcastToUser(uid, { type: 'message:created', message: sent, chat: tgChat });
-        return res.status(201).json({ message: sent, chat: tgChat });
-      }
-    } catch (err) {
-      return res.status(400).json({
-        error: err instanceof Error ? err.message : 'Telegram server send failed',
-      });
+  try {
+    const sent = await sendTelegramChatMessage(uid, chatId, outboundText);
+    if (!sent) {
+      return res.status(400).json({ error: 'Telegram MTProto session is not connected' });
     }
-  }
-
-  const now = formatTimeNow();
-  const expiresAt =
-    chat.kind === 'secret' && chat.selfDestructSeconds && chat.selfDestructSeconds > 0
-      ? Date.now() + chat.selfDestructSeconds * 1000
-      : undefined;
-
-  const message: Message = {
-    id: `m-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-    chatId: chat.id,
-    senderId: 'me',
-    senderClientId,
-    senderName,
-    senderHandle: `@${settings.username}`,
-    text,
-    timestamp: now,
-    isOutgoing: true,
-    status: 'read',
-    replyToId,
-    forwardedFrom,
-    silent: silent || undefined,
-    codeBlock: codeBlock && codeBlock.code ? codeBlock : undefined,
-    walletTx,
-    fileAttachment,
-    poll,
-    voiceNote,
-    reactions: [],
-    expiresAt,
-  };
-
-  if (!messagesByChat[chat.id]) messagesByChat[chat.id] = [];
-  messagesByChat[chat.id].push(message);
-  updateChatPreview(chat, message);
-
-  broadcastEvent({ type: 'message:created', message, chat });
-  res.status(201).json({ message, chat });
-});
-
-app.post('/api/chats/:chatId/messages/:messageId/vote', requireFirebaseAuth, (req, res) => {
-  const chatId = String(req.params.chatId);
-  const messageId = String(req.params.messageId);
-  const optionId = typeof req.body?.optionId === 'string' ? req.body.optionId : '';
-  const list = messagesByChat[chatId];
-  if (!list) return res.status(404).json({ error: 'Chat not found' });
-  const msg = list.find((m) => m.id === messageId);
-  if (!msg || !msg.poll) return res.status(404).json({ error: 'Poll not found' });
-
-  const targetOpt = msg.poll.options.find((o) => o.id === optionId);
-  if (!targetOpt) return res.status(400).json({ error: 'Invalid poll option' });
-
-  const wasVoted = Boolean(targetOpt.votedByMe);
-  for (const opt of msg.poll.options) {
-    if (opt.votedByMe) {
-      opt.votes = Math.max(0, opt.votes - 1);
-      opt.votedByMe = false;
+    if (tgChat) {
+      updateChatPreview(tgChat, sent);
     }
+    const msgMap = telegramMessagesByUid.get(uid) ?? {};
+    msgMap[chatId] = [...(msgMap[chatId] ?? []), sent];
+    telegramMessagesByUid.set(uid, msgMap);
+    return res.status(201).json({ message: sent, chat: tgChat ?? null });
+  } catch (err) {
+    return res.status(400).json({
+      error: err instanceof Error ? err.message : 'Telegram server send failed',
+    });
   }
-  if (!wasVoted) {
-    targetOpt.votes += 1;
-    targetOpt.votedByMe = true;
-  }
-  msg.poll.totalVotes = msg.poll.options.reduce((sum, o) => sum + o.votes, 0);
-
-  const chat = chats.find((c) => c.id === chatId);
-  broadcastEvent({ type: 'message:updated', message: msg, chat });
-  return res.json(msg);
-});
-
-app.patch('/api/chats/:chatId/messages/:messageId', requireFirebaseAuth, (req, res) => {
-  const chatId = String(req.params.chatId);
-  const messageId = String(req.params.messageId);
-  const list = messagesByChat[chatId];
-  if (!list) return res.status(404).json({ error: 'Chat not found' });
-  const msg = list.find((m) => m.id === messageId);
-  if (!msg) return res.status(404).json({ error: 'Message not found' });
-
-  const chat = chats.find((c) => c.id === chatId);
-
-  if (typeof req.body.text === 'string' && req.body.text.trim()) {
-    msg.text = req.body.text.trim();
-    msg.edited = true;
-    if (chat && list[list.length - 1]?.id === msg.id) {
-      updateChatPreview(chat, msg);
-    }
-  }
-
-  if (typeof req.body.toggleReaction === 'string') {
-    const emoji = req.body.toggleReaction;
-    const existing = msg.reactions.find((r) => r.emoji === emoji);
-    if (existing) {
-      if (existing.reacted) {
-        existing.count -= 1;
-        existing.reacted = false;
-        if (existing.count <= 0) {
-          msg.reactions = msg.reactions.filter((r) => r.emoji !== emoji);
-        }
-      } else {
-        existing.count += 1;
-        existing.reacted = true;
-      }
-    } else {
-      msg.reactions.push({ emoji, count: 1, reacted: true });
-    }
-  }
-
-  broadcastEvent({ type: 'message:updated', message: msg, chat });
-  res.json(msg);
-});
-
-app.delete('/api/chats/:chatId/messages/:messageId', requireFirebaseAuth, (req, res) => {
-  const chatId = String(req.params.chatId);
-  const messageId = String(req.params.messageId);
-  const list = messagesByChat[chatId];
-  if (!list) return res.status(404).json({ error: 'Chat not found' });
-  const idx = list.findIndex((m) => m.id === messageId);
-  if (idx === -1) return res.status(404).json({ error: 'Message not found' });
-
-  list.splice(idx, 1);
-  const chat = chats.find((c) => c.id === chatId);
-  if (chat) {
-    const last = list[list.length - 1];
-    if (last) {
-      updateChatPreview(chat, last);
-    } else {
-      chat.lastMessagePreview = 'No messages';
-    }
-  }
-  broadcastEvent({
-    type: 'message:deleted',
-    chatId,
-    messageId,
-    chat,
-  });
-  res.json({ deleted: true });
 });
 
 const MEDIA_CACHE_DIR = '/tmp/mygram-media';
@@ -1479,39 +690,6 @@ function upsertPublicVideoItem(item: PublicVideoItem) {
     publicVideoCatalog.unshift(item);
   }
 }
-
-(() => {
-  try {
-    const demoPath = path.resolve(process.cwd(), 'server/assets/mygram_demo.mp4');
-    if (fs.existsSync(demoPath)) {
-      const stat = fs.statSync(demoPath);
-      const ids = encodeTelegramFileId({
-        mediaKind: 'video',
-        dcId: 2,
-        mediaId: 7719283746152435n,
-        accessHash: -1298374651928374n,
-      });
-      storeUploadedMedia(ids.fileId, {
-        filePath: demoPath,
-        fileSizeBytes: stat.size,
-        mimeType: 'video/mp4',
-        fileName: 'mygram_mtproto_demo.mp4',
-        mediaKind: 'video',
-        ephem: false,
-      });
-      upsertPublicVideoItem({
-        fileId: ids.fileId,
-        title: 'mygram Channel Demo Stream (MP4)',
-        mimeType: 'video/mp4',
-        fileSizeBytes: stat.size,
-        mediaKind: 'video',
-        publishedAt: formatTimeNow(),
-      });
-    }
-  } catch {
-    // Ignore missing optional demo mp4
-  }
-})();
 
 function streamDiskFileToResponse(
   filePath: string,
@@ -2020,12 +1198,16 @@ app.post('/api/wallet/verify-boc', requireFirebaseAuth, (req, res) => {
 app.post('/api/wallet/send', requireFirebaseAuth, (req, res) => {
   const toAddress = typeof req.body.toAddress === 'string' ? req.body.toAddress.trim() : '';
   const amount = Number(req.body.amountTon);
+  const currentBalance =
+    typeof req.body.currentBalanceTon === 'number' && Number.isFinite(req.body.currentBalanceTon)
+      ? req.body.currentBalanceTon
+      : 0;
   const comment = typeof req.body.comment === 'string' ? req.body.comment.trim() : '';
 
   if (!toAddress || !Number.isFinite(amount) || amount <= 0) {
     return res.status(400).json({ error: 'Valid recipient address and amount required' });
   }
-  if (amount > wallet.balanceTon) {
+  if (amount > currentBalance) {
     return res.status(400).json({ error: 'Insufficient TON balance' });
   }
 
@@ -2034,7 +1216,7 @@ app.post('/api/wallet/send', requireFirebaseAuth, (req, res) => {
     .update(`${toAddress}:${amount}:${comment}:${Date.now()}`)
     .digest('hex');
 
-  wallet.balanceTon = Number((wallet.balanceTon - amount).toFixed(4));
+  const nextBalance = Number((currentBalance - amount).toFixed(4));
   const tx: WalletTransaction = {
     id: `tx-${Date.now()}`,
     direction: 'out',
@@ -2046,9 +1228,8 @@ app.post('/api/wallet/send', requireFirebaseAuth, (req, res) => {
     timestamp: formatTimeNow(),
     status: 'confirmed',
   };
-  wallet.transactions.unshift(tx);
 
-  res.status(201).json({ wallet, transaction: tx });
+  res.status(201).json({ nextBalanceTon: nextBalance, transaction: tx });
 });
 
 let cachedUpstreamMeta: {

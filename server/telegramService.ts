@@ -956,6 +956,217 @@ export async function streamPublicTelegramMediaToResponse(
   }
 }
 
+function normalizeTelegramEntityToChat(
+  entity: unknown,
+  idx: number,
+  isFollowed: boolean
+): Chat | null {
+  if (!entity || typeof entity !== 'object') return null;
+  const e = entity as {
+    id?: unknown;
+    title?: string;
+    firstName?: string;
+    lastName?: string;
+    username?: string;
+    participantsCount?: number;
+    verified?: boolean;
+    broadcast?: boolean;
+    megagroup?: boolean;
+    left?: boolean;
+  };
+  const rawId = String(e.id ?? '');
+  if (!rawId) return null;
+  const palette = ['#2AABEE', '#10B981', '#6366F1', '#0EA5E9', '#8B5CF6', '#EC4899'];
+  const title =
+    e.title || [e.firstName, e.lastName].filter(Boolean).join(' ') || e.username || 'Telegram Chat';
+  const words = title.split(/\s+/).filter(Boolean);
+  const initials =
+    words.length >= 2
+      ? `${words[0][0]}${words[1][0]}`.toUpperCase()
+      : title.slice(0, 2).toUpperCase();
+  const isChannel = Boolean(e.broadcast || (entity instanceof Api.Channel && !e.megagroup));
+  const isGroup = Boolean(e.megagroup || entity instanceof Api.Chat);
+  const chatPrefix = isChannel || entity instanceof Api.Channel ? `-100${rawId}` : rawId;
+  const chatId = rawId.startsWith('-') ? `tg-${rawId}` : `tg-${chatPrefix}`;
+  const kind: Chat['kind'] = isChannel ? 'channel' : isGroup ? 'group' : 'direct';
+
+  return {
+    id: chatId,
+    title,
+    handle: e.username ? `@${e.username}` : undefined,
+    kind,
+    avatarColor: palette[idx % palette.length],
+    avatarInitials: initials || 'TG',
+    online: kind === 'direct',
+    memberCount: e.participantsCount,
+    isFollowed: isFollowed && !e.left,
+    followerCount: e.participantsCount ?? 1,
+    unreadCount: 0,
+    pinned: false,
+    muted: false,
+    verified: Boolean(e.verified),
+    description: `Telegram ${kind} via MTProto.`,
+    lastMessagePreview: `Joined ${title}`,
+    lastMessageTime: formatUnixTime(),
+    isTelegramSynced: true,
+  };
+}
+
+export async function toggleTelegramChannelFollow(
+  uid: string,
+  chatId: string,
+  follow: boolean
+): Promise<boolean> {
+  const entry = sessionsByUid.get(uid);
+  if (!entry?.client || !entry.connected || !chatId.startsWith('tg-')) {
+    return false;
+  }
+  try {
+    const peerId = chatId.slice(3);
+    const entity = await entry.client.getEntity(peerId);
+    if (entity instanceof Api.Channel) {
+      if (follow) {
+        await entry.client.invoke(new Api.channels.JoinChannel({ channel: entity }));
+      } else {
+        await entry.client.invoke(new Api.channels.LeaveChannel({ channel: entity }));
+      }
+      return true;
+    }
+    return true;
+  } catch (err) {
+    const code =
+      err && typeof err === 'object' ? String((err as { errorMessage?: string }).errorMessage ?? '') : '';
+    if (code.includes('USER_ALREADY_PARTICIPANT') || code.includes('USER_NOT_PARTICIPANT')) {
+      return true;
+    }
+    return false;
+  }
+}
+
+export async function followTelegramTarget(
+  uid: string,
+  rawTarget: string
+): Promise<{ chat: Chat; messages: Message[] }> {
+  const entry = sessionsByUid.get(uid);
+  if (!entry?.client || !entry.connected) {
+    throw new Error('Connect your Telegram Server (MTProto) account first to follow Telegram channels.');
+  }
+
+  const trimmed = rawTarget.trim();
+  if (!trimmed) {
+    throw new Error('Enter a Telegram @username, t.me/link, or invite link.');
+  }
+
+  const inviteMatch = /(?:t\.me\/\+|telegram\.me\/\+|joinchat\/)([A-Za-z0-9_-]+)/i.exec(trimmed);
+  let targetEntity: unknown = null;
+
+  try {
+    if (inviteMatch) {
+      const hash = inviteMatch[1];
+      try {
+        const res = await entry.client.invoke(new Api.messages.ImportChatInvite({ hash }));
+        if ('chats' in res && Array.isArray(res.chats) && res.chats.length > 0) {
+          targetEntity = res.chats[0];
+        }
+      } catch (err) {
+        const code =
+          err && typeof err === 'object'
+            ? String((err as { errorMessage?: string }).errorMessage ?? '')
+            : '';
+        if (code.includes('USER_ALREADY_PARTICIPANT')) {
+          const check = await entry.client.invoke(new Api.messages.CheckChatInvite({ hash }));
+          if ('chat' in check && check.chat) {
+            targetEntity = check.chat;
+          }
+        } else {
+          throw err;
+        }
+      }
+    } else {
+      const cleaned = trimmed
+        .replace(/^https?:\/\/(t\.me|telegram\.me)\//i, '')
+        .replace(/^@/, '')
+        .split(/[/?#]/)[0]
+        .trim();
+      if (!cleaned) {
+        throw new Error('Invalid Telegram username or channel link.');
+      }
+      targetEntity = await entry.client.getEntity(cleaned);
+      if (targetEntity instanceof Api.Channel) {
+        try {
+          await entry.client.invoke(new Api.channels.JoinChannel({ channel: targetEntity }));
+        } catch (err) {
+          const code =
+            err && typeof err === 'object'
+              ? String((err as { errorMessage?: string }).errorMessage ?? '')
+              : '';
+          if (!code.includes('USER_ALREADY_PARTICIPANT')) {
+            throw err;
+          }
+        }
+      }
+    }
+  } catch (err) {
+    throw new Error(extractTelegramErrorMessage(err));
+  }
+
+  const chat = normalizeTelegramEntityToChat(targetEntity, 0, true);
+  if (!chat) {
+    throw new Error('Could not resolve Telegram channel or user.');
+  }
+
+  const messages: Message[] = [];
+  try {
+    const history = await entry.client.getMessages(targetEntity as never, { limit: 10 });
+    for (const msg of [...history].reverse()) {
+      const fileAttachment = extractFileAttachmentFromMedia(msg.media, uid);
+      messages.push({
+        id: `tg-m-${msg.id}`,
+        chatId: chat.id,
+        senderId: msg.out ? 'me' : chat.id,
+        senderName: msg.out ? entry.account?.firstName || 'Me' : chat.title,
+        text:
+          msg.message ||
+          (fileAttachment ? fileAttachment.fileName : '[Media / Telegram message]'),
+        timestamp: formatUnixTime(msg.date),
+        isOutgoing: Boolean(msg.out),
+        status: 'read',
+        fileAttachment,
+        reactions: [],
+      });
+    }
+    if (messages.length > 0) {
+      const last = messages[messages.length - 1];
+      chat.lastMessagePreview = last.text;
+      chat.lastMessageTime = last.timestamp;
+    }
+  } catch {
+    // Ignore restricted history error after joining
+  }
+
+  return { chat, messages };
+}
+
+export async function searchTelegramDirectory(uid: string, query: string): Promise<Chat[]> {
+  const entry = sessionsByUid.get(uid);
+  const q = query.trim().replace(/^@/, '');
+  if (!entry?.client || !entry.connected || q.length < 2) {
+    return [];
+  }
+  try {
+    const res = await entry.client.invoke(new Api.contacts.Search({ q, limit: 12 }));
+    const results: Chat[] = [];
+    const entities = [...(res.chats ?? []), ...(res.users ?? [])];
+    for (let i = 0; i < entities.length; i += 1) {
+      const chat = normalizeTelegramEntityToChat(entities[i], i, false);
+      if (chat) results.push(chat);
+    }
+    return results;
+  } catch {
+    return [];
+  }
+}
+
 export async function disconnectTelegram(uid: string): Promise<TelegramServerStatus> {
   if (publicBridgeUid === uid) {
     publicBridgeUid = null;

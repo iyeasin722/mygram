@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, Film, Globe, LogIn, Play, Radio, Search, Video } from 'lucide-react';
+import { subscribePublicVideos } from '../firebase';
 import { COPY } from '../i18n';
 import type { AppLanguage, DecodedFileIdInfo, PublicVideoItem } from '../types';
 
@@ -33,7 +34,8 @@ export const PublicWatchView: React.FC<PublicWatchViewProps> = ({
   onGoToLogin,
 }) => {
   const t = COPY[language];
-  const [videos, setVideos] = useState<PublicVideoItem[]>([]);
+  const [firestoreVideos, setFirestoreVideos] = useState<PublicVideoItem[]>([]);
+  const [serverVideos, setServerVideos] = useState<PublicVideoItem[]>([]);
   const [bridgeActive, setBridgeActive] = useState(false);
   const [botReady, setBotReady] = useState(false);
   const [fileIdInput, setFileIdInput] = useState(initialFileId ?? '');
@@ -43,6 +45,13 @@ export const PublicWatchView: React.FC<PublicWatchViewProps> = ({
   const [probing, setProbing] = useState(false);
   const [playerError, setPlayerError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
+
+  const videos = React.useMemo(() => {
+    const map = new Map<string, PublicVideoItem>();
+    for (const v of serverVideos) map.set(v.fileId, v);
+    for (const v of firestoreVideos) map.set(v.fileId, v);
+    return Array.from(map.values());
+  }, [firestoreVideos, serverVideos]);
 
   const loadProbe = async (targetId: string, label?: string) => {
     const trimmed = targetId.trim();
@@ -68,6 +77,9 @@ export const PublicWatchView: React.FC<PublicWatchViewProps> = ({
   };
 
   useEffect(() => {
+    const unsub = subscribePublicVideos((list) => {
+      setFirestoreVideos(list);
+    });
     fetch('/api/public/videos')
       .then((res) => (res.ok ? res.json() : null))
       .then(
@@ -80,19 +92,23 @@ export const PublicWatchView: React.FC<PublicWatchViewProps> = ({
         ) => {
           if (!payload) return;
           const list = payload.videos ?? [];
-          setVideos(list);
+          setServerVideos(list);
           setBridgeActive(Boolean(payload.publicBridgeActive));
           setBotReady(Boolean(payload.botStreamingReady));
-          if (initialFileId) {
-            void loadProbe(initialFileId);
-          } else if (list.length > 0) {
-            setFileIdInput(list[0].fileId);
-            void loadProbe(list[0].fileId, list[0].title);
-          }
         }
       )
       .catch(() => {});
-  }, [initialFileId]);
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    if (initialFileId && !activeFileId) {
+      void loadProbe(initialFileId);
+    } else if (!initialFileId && !activeFileId && videos.length > 0) {
+      setFileIdInput(videos[0].fileId);
+      void loadProbe(videos[0].fileId, videos[0].title);
+    }
+  }, [initialFileId, videos, activeFileId]);
 
   const mediaUrl = activeFileId
     ? `/api/public/media/${encodeURIComponent(activeFileId)}?v=${nonce}`

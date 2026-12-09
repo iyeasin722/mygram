@@ -184,26 +184,250 @@
         "connectedAt",
         "updatedAt"
       ]
+    },
+    "UserChat": {
+      "title": "UserChat",
+      "description": "Real-time cloud-synced chat, group, channel, or Telegram MTProto dialog owned by a user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "handle": { "type": "string", "maxLength": 100 },
+        "kind": { "type": "string", "enum": ["direct", "group", "channel", "secret", "saved"] },
+        "avatarColor": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "avatarInitials": { "type": "string", "minLength": 1, "maxLength": 8 },
+        "online": { "type": "boolean" },
+        "lastSeen": { "type": "string", "maxLength": 64 },
+        "memberCount": { "type": "number" },
+        "isFollowed": { "type": "boolean" },
+        "followerCount": { "type": "number" },
+        "unreadCount": { "type": "number" },
+        "pinned": { "type": "boolean" },
+        "muted": { "type": "boolean" },
+        "verified": { "type": "boolean" },
+        "description": { "type": "string", "maxLength": 500 },
+        "selfDestructSeconds": { "type": "number" },
+        "e2eFingerprint": { "type": "string", "maxLength": 128 },
+        "broadcastLive": { "type": "boolean" },
+        "broadcastListeners": { "type": "number" },
+        "pinnedMessageId": { "type": "string", "maxLength": 128 },
+        "lastMessagePreview": { "type": "string", "maxLength": 1000 },
+        "lastMessageTime": { "type": "string", "maxLength": 64 },
+        "isTelegramSynced": { "type": "boolean" },
+        "orderMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "id",
+        "title",
+        "kind",
+        "avatarColor",
+        "avatarInitials",
+        "isFollowed",
+        "followerCount",
+        "unreadCount",
+        "pinned",
+        "muted",
+        "description",
+        "lastMessagePreview",
+        "lastMessageTime",
+        "isTelegramSynced",
+        "orderMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Real-time message document stored under a user's chat thread.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chatId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderClientId": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "senderHandle": { "type": "string", "maxLength": 100 },
+        "text": { "type": "string", "maxLength": 16000 },
+        "timestamp": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "edited": { "type": "boolean" },
+        "isOutgoing": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["sent", "delivered", "read"] },
+        "replyToId": { "type": "string", "maxLength": 128 },
+        "forwardedFrom": { "type": "string", "maxLength": 120 },
+        "pinned": { "type": "boolean" },
+        "silent": { "type": "boolean" },
+        "codeBlock": { "type": "object" },
+        "walletTx": { "type": "object" },
+        "fileAttachment": { "type": "object" },
+        "poll": { "type": "object" },
+        "voiceNote": { "type": "object" },
+        "reactions": { "type": "array" },
+        "expiresAt": { "type": "number" },
+        "orderMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "id",
+        "chatId",
+        "senderId",
+        "senderName",
+        "text",
+        "timestamp",
+        "isOutgoing",
+        "status",
+        "reactions",
+        "orderMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserStory": {
+      "title": "UserStory",
+      "description": "Real-time user status story.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "authorInitials": { "type": "string", "minLength": 1, "maxLength": 8 },
+        "avatarColor": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 280 },
+        "createdAt": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "viewed": { "type": "boolean" },
+        "orderMs": { "type": "number" },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "id",
+        "authorName",
+        "authorInitials",
+        "avatarColor",
+        "text",
+        "createdAt",
+        "viewed",
+        "orderMs",
+        "timestamp"
+      ]
+    },
+    "UserWallet": {
+      "title": "UserWallet",
+      "description": "Owner-scoped TON wallet state stored in Firestore.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "address": { "type": "string", "maxLength": 128 },
+        "balanceTon": { "type": "number" },
+        "network": { "type": "string", "enum": ["mainnet", "testnet"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "address", "balanceTon", "network", "createdAt", "updatedAt"]
+    },
+    "WalletTxRecord": {
+      "title": "WalletTxRecord",
+      "description": "TON transfer receipt stored under user wallet.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "direction": { "type": "string", "enum": ["in", "out"] },
+        "amountTon": { "type": "number" },
+        "counterparty": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "comment": { "type": "string", "maxLength": 240 },
+        "bodyHash": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "timestamp": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "status": { "type": "string", "enum": ["confirmed", "pending"] },
+        "orderMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "id",
+        "direction",
+        "amountTon",
+        "counterparty",
+        "comment",
+        "bodyHash",
+        "timestamp",
+        "status",
+        "orderMs",
+        "createdAt"
+      ]
+    },
+    "PublicVideo": {
+      "title": "PublicVideo",
+      "description": "Publicly watchable Telegram channel media catalog entry (strictly non-PII).",
+      "type": "object",
+      "properties": {
+        "fileId": { "type": "string", "minLength": 8, "maxLength": 512, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "mimeType": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "fileSizeBytes": { "type": "number" },
+        "mediaKind": { "type": "string", "enum": ["document", "photo", "video", "audio", "voice", "sticker"] },
+        "publishedAt": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "orderMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "fileId",
+        "ownerUid",
+        "title",
+        "mimeType",
+        "fileSizeBytes",
+        "mediaKind",
+        "publishedAt",
+        "orderMs",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}": {
-      "schema": {
-        "$ref": "#/entities/UserProfile"
-      },
+      "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Owner-scoped mygram user profile and preferences."
     },
     "/users/{userId}/private/{docId}": {
-      "schema": {
-        "$ref": "#/entities/UserPrivateInfo"
-      },
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
       "description": "Isolated PII subcollection accessible strictly to the owning user."
     },
     "/users/{userId}/telegramSessions/{sessionId}": {
-      "schema": {
-        "$ref": "#/entities/TelegramServerSession"
-      },
+      "schema": { "$ref": "#/entities/TelegramServerSession" },
       "description": "Sanitized Telegram MTProto connection metadata scoped to the owning user."
+    },
+    "/users/{userId}/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/UserChat" },
+      "description": "Real-time user chats and Telegram MTProto dialogs."
+    },
+    "/users/{userId}/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Real-time messages inside a user's chat thread."
+    },
+    "/users/{userId}/stories/{storyId}": {
+      "schema": { "$ref": "#/entities/UserStory" },
+      "description": "Real-time status stories owned by the user."
+    },
+    "/users/{userId}/wallet/{walletId}": {
+      "schema": { "$ref": "#/entities/UserWallet" },
+      "description": "User TON wallet balance and address state."
+    },
+    "/users/{userId}/wallet/{walletId}/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/WalletTxRecord" },
+      "description": "User TON transaction history."
+    },
+    "/publicVideos/{fileId}": {
+      "schema": { "$ref": "#/entities/PublicVideo" },
+      "description": "Publicly watchable channel media metadata without login."
     }
   }
 }
